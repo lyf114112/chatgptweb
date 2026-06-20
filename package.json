@@ -1,0 +1,1 @@
+{"name":"devspace-console","version":"0.1.0","description":"DevSpace 控制台 - 一键将 ChatGPT 接入本地电脑","main":"server/index.js","scripts":{"start":"node server/index.js","dev":"nodemon server/index.js"},"dependencies":{"express":"^4.21.0","pidusage":"^3.0.2","open":"^10.1.0"},"devDependencies":{"nodemon":"^3.1.0"}}

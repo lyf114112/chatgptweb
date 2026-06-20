@@ -1,6 +1,8 @@
 // server/index.js
 const express = require('express');
 const path = require('path');
+const net = require('net');
+const { execSync } = require('child_process');
 const { router } = require('./api/router');
 const processManager = require('./modules/processManager');
 const statusService = require('./services/statusService');
@@ -9,6 +11,70 @@ const healthChecker = require('./modules/healthChecker');
 const configManager = require('./modules/configManager');
 
 const CONTROL_PORT = process.env.CONTROL_PORT || 3456;
+
+/**
+ * 检查端口是否被占用
+ */
+function isPortInUse(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once('error', (err) => {
+      if (err.code === 'EADDRINUSE') resolve(true);
+      else resolve(false);
+    });
+    server.once('listening', () => {
+      server.close();
+      resolve(false);
+    });
+    server.listen(port, host);
+  });
+}
+
+/**
+ * 清理占用控制端口的旧进程
+ * 如果发现端口被占用，尝试找到并结束占用进程
+ */
+async function cleanupControlPort(port) {
+  const inUse = await isPortInUse(port);
+  if (!inUse) return;
+
+  console.warn(`[DevSpace 控制台] 端口 ${port} 被占用，尝试清理...`);
+  try {
+    // Windows: 使用 netstat 找到占用端口的 PID
+    const output = execSync(`netstat -ano | findstr :${port} | findstr LISTENING`, {
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    const lines = output.trim().split('\n');
+    for (const line of lines) {
+      const parts = line.trim().split(/\s+/);
+      const pid = parseInt(parts[parts.length - 1], 10);
+      if (pid && pid !== process.pid) {
+        console.warn(`[DevSpace 控制台] 发现占用进程 PID: ${pid}，正在终止...`);
+        try {
+          process.kill(pid, 'SIGTERM');
+          await new Promise(r => setTimeout(r, 1000));
+          // 检查是否还在
+          if (await isPortInUse(port)) {
+            try { process.kill(pid, 'SIGKILL'); } catch {}
+            await new Promise(r => setTimeout(r, 500));
+          }
+        } catch {
+          // 进程可能已退出
+        }
+      }
+    }
+  } catch {
+    // netstat 未找到或命令失败，忽略
+  }
+
+  // 清理后再次检查
+  if (await isPortInUse(port)) {
+    console.error(`[DevSpace 控制台] 端口 ${port} 仍被占用，无法清理。请手动关闭占用进程后重试。`);
+    process.exit(1);
+  }
+  console.log(`[DevSpace 控制台] 端口 ${port} 已清理`);
+}
 
 const app = express();
 
@@ -50,15 +116,16 @@ async function init() {
   }, 10000);
 }
 
-// 启动 Express 服务
-app.listen(CONTROL_PORT, '127.0.0.1', () => {
-  console.log(`[DevSpace 控制台] 服务已启动: http://127.0.0.1:${CONTROL_PORT}`);
-  init().then(() => {
-    // 尝试打开浏览器（open 是 ESM 模块，使用动态 import）
-    import('open').then(mod => {
-      if (mod.default) mod.default(`http://127.0.0.1:${CONTROL_PORT}`);
-    }).catch(() => {
-      console.log(`[DevSpace 控制台] 请手动打开浏览器访问: http://127.0.0.1:${CONTROL_PORT}`);
+// 启动 Express 服务（先清理端口占用）
+cleanupControlPort(CONTROL_PORT).then(() => {
+  app.listen(CONTROL_PORT, '127.0.0.1', () => {
+    console.log(`[DevSpace 控制台] 服务已启动: http://127.0.0.1:${CONTROL_PORT}`);
+    init().then(() => {
+      import('open').then(mod => {
+        if (mod.default) mod.default(`http://127.0.0.1:${CONTROL_PORT}`);
+      }).catch(() => {
+        console.log(`[DevSpace 控制台] 请手动打开浏览器访问: http://127.0.0.1:${CONTROL_PORT}`);
+      });
     });
   });
 });

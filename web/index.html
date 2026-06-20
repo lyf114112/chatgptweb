@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DevSpace 控制台</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body>
+  <div class="container">
+    <!-- 头部 -->
+    <header class="header">
+      <h1 class="header-title">DevSpace 控制台</h1>
+      <span class="header-version">v0.1.0</span>
+    </header>
+
+    <!-- 状态灯 -->
+    <section class="status-section">
+      <div class="status-indicator" id="status-indicator">
+        <span class="status-dot" id="status-dot"></span>
+        <span class="status-text" id="status-text">未启动</span>
+      </div>
+      <p class="status-desc" id="status-desc">点击下方按钮一键启动</p>
+    </section>
+
+    <!-- 启动面板 -->
+    <section class="launch-section">
+      <div class="launch-buttons">
+        <button class="btn btn-primary" id="btn-launch" onclick="handleLaunch()">🔘 一键启动</button>
+        <button class="btn btn-danger" id="btn-stop" onclick="handleStop()" disabled>⏹ 停止</button>
+      </div>
+      <!-- 分步进度 -->
+      <div class="progress-steps" id="progress-steps" style="display:none;">
+        <div class="step" id="step-1">环境自检</div>
+        <div class="step" id="step-2">目录体检</div>
+        <div class="step" id="step-3">启动隧道</div>
+        <div class="step" id="step-4">抓取公网地址</div>
+        <div class="step" id="step-5">同步配置</div>
+        <div class="step" id="step-6">启动 DevSpace</div>
+        <div class="step" id="step-7">健康检查</div>
+      </div>
+    </section>
+
+    <!-- 地址变更横幅 -->
+    <div class="banner banner-warning" id="banner-url-change" style="display:none;">
+      ⚠ 地址已更新，请在 ChatGPT 中重连。
+      <button class="btn btn-sm" onclick="copyMcpUrl()">📋 复制新 MCP 地址</button>
+    </div>
+
+    <!-- 项目目录 -->
+    <section class="card">
+      <div class="card-header">📁 项目目录</div>
+      <div class="card-body">
+        <div class="project-dir-row">
+          <span class="project-dir-path" id="project-dir-path">未选择</span>
+          <button class="btn btn-sm" id="btn-change-dir" onclick="handleChangeDir()">📂 更换文件夹</button>
+        </div>
+        <div class="project-dir-status" id="project-dir-status"></div>
+      </div>
+    </section>
+
+    <!-- MCP 地址 -->
+    <section class="card">
+      <div class="card-header">🌐 给 ChatGPT 填的地址</div>
+      <div class="card-body">
+        <code class="mcp-url" id="mcp-url-display">尚未获取</code>
+        <button class="btn btn-primary btn-sm" id="btn-copy-mcp" onclick="copyMcpUrl()">📋 一键复制 MCP 地址</button>
+        <p class="hint" id="mcp-hint" style="display:none;">⚠ 地址变化后需在 ChatGPT 端更新</p>
+      </div>
+    </section>
+
+    <!-- 连接密码 -->
+    <section class="card">
+      <div class="card-header">🔑 连接密码（ChatGPT 弹窗时填）</div>
+      <div class="card-body">
+        <div class="password-row">
+          <span class="password-masked" id="password-display">••••••••</span>
+          <button class="btn btn-sm" id="btn-toggle-pwd" onclick="togglePassword()">👁 显示</button>
+          <button class="btn btn-sm" onclick="copyPassword()">📋 复制</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 环境自检 -->
+    <section class="card" id="env-check-section">
+      <div class="card-header card-header-clickable" onclick="toggleEnvCheck()">🔍 环境自检 ▾</div>
+      <div class="card-body env-check-list" id="env-check-list" style="display:none;">
+        <!-- 动态填充 -->
+      </div>
+    </section>
+
+    <!-- 资源占用 -->
+    <section class="card card-small">
+      <div class="card-body resource-row">
+        🪶 资源占用：<span id="resource-cpu">CPU 0%</span> · <span id="resource-mem">内存 0MB</span>
+      </div>
+    </section>
+  </div>
+
+  <!-- 隐藏的文件选择器（用于目录选择） -->
+  <input type="file" id="dir-picker" webkitdirectory directory style="display:none;" onchange="handleDirPicked(event)">
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

@@ -168,4 +168,13 @@ router.get('/api/resource', async (req, res) => {
   res.json(info);
 });
 
+// 完全退出控制台（停止所有服务 + 关闭 Node.js 进程）
+router.post('/api/quit', async (req, res) => {
+  res.json({ ok: true, message: '控制台即将退出' });
+  // 延迟退出，确保响应发送成功
+  setTimeout(() => {
+    process.emit('SIGINT');
+  }, 300);
+});
+
 module.exports = { router, broadcastSSE };

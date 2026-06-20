@@ -35,12 +35,30 @@ body {
 /* Header */
 .header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
   margin-bottom: 20px;
 }
-.header-title { font-size: 1.4rem; font-weight: 700; }
+.header-title { font-size: 1.4rem; font-weight: 700; flex: 1; }
 .header-version { font-size: 0.75rem; color: var(--color-text-light); }
+.btn-quit {
+  background: none;
+  border: 1px solid var(--color-border);
+  border-radius: 50%;
+  width: 32px; height: 32px;
+  font-size: 1rem;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s;
+  color: var(--color-text-light);
+}
+.btn-quit:hover {
+  background: var(--color-danger);
+  color: #fff;
+  border-color: var(--color-danger);
+}
 
 /* Status */
 .status-section {

@@ -50,6 +50,11 @@ export async function fetchResource() {
   return res.json();
 }
 
+export async function quitServer() {
+  const res = await fetch(`${BASE_URL}/api/quit`, { method: 'POST' });
+  return res.json();
+}
+
 export function connectSSE(onEvent) {
   const source = new EventSource(`${BASE_URL}/api/events`);
 

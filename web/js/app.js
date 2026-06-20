@@ -1,5 +1,5 @@
 // web/js/app.js
-import { fetchStatus, launch, stop, fetchEnvCheck, setProjectDir, fetchMcpUrl, fetchPassword, fetchResource, connectSSE } from './api.js';
+import { fetchStatus, launch, stop, fetchEnvCheck, setProjectDir, fetchMcpUrl, fetchPassword, fetchResource, connectSSE, quitServer } from './api.js';
 
 // ==========================================
 // 状态
@@ -263,6 +263,16 @@ window.togglePassword = async function () {
 window.toggleEnvCheck = function () {
   const list = document.getElementById('env-check-list');
   list.style.display = list.style.display === 'none' ? 'block' : 'none';
+};
+
+// 完全退出控制台
+window.handleQuit = async function () {
+  const confirmed = confirm('确定要完全退出 DevSpace 控制台吗？\n这将停止所有服务并关闭控制台。');
+  if (!confirmed) return;
+  try {
+    await quitServer();
+    document.body.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;min-height:100vh;flex-direction:column;color:#666;"><p style="font-size:1.2rem;">⏻ 控制台已退出</p><p style="font-size:0.85rem;margin-top:8px;">可以关闭此页面</p></div>';
+  } catch {}
 };
 
 function showToast(msg) {

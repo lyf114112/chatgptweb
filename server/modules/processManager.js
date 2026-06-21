@@ -1,5 +1,5 @@
 // server/modules/processManager.js
-const { spawn } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -38,6 +38,110 @@ function isProcessAlive(pid) {
   }
 }
 
+function findListeningPids(port, host = '127.0.0.1') {
+  if (process.platform !== 'win32') return [];
+  try {
+    const output = execFileSync('netstat.exe', ['-ano'], { encoding: 'utf8', timeout: 5000 });
+    const endpoint = `${host}:${port}`;
+    return [...new Set(output
+      .split(/\r?\n/)
+      .filter(line => line.includes(endpoint) && line.includes('LISTENING'))
+      .map(line => parseInt(line.trim().split(/\s+/).pop(), 10))
+      .filter(pid => Number.isInteger(pid) && pid > 0))];
+  } catch {
+    return [];
+  }
+}
+
+function bindPortProcess(name, port, host = '127.0.0.1') {
+  const entry = processes.get(name);
+  if (!entry) return null;
+  const pids = findListeningPids(port, host).filter(pid => pid !== process.pid);
+  if (pids.length === 0) return null;
+  entry.servicePid = pids[0];
+  entry.servicePort = port;
+  writePid(name, entry.servicePid);
+  return entry.servicePid;
+}
+
+function getManagedPid(entry) {
+  return entry.servicePid || entry.pid;
+}
+
+function isDevSpaceServeCommand(commandLine) {
+  if (!commandLine) return false;
+  return (
+    /@waishnav[\\/]devspace/i.test(commandLine) && /\bserve\b/i.test(commandLine)
+  ) || /(^|[\s"\\/])devspace(?:\.cmd|\.exe)?["\s]+serve\b/i.test(commandLine);
+}
+
+function selectDevSpaceServePids(processInfos) {
+  return processInfos
+    .filter(info => info && Number.isInteger(info.pid) && isDevSpaceServeCommand(info.commandLine))
+    .map(info => info.pid);
+}
+
+function listProcessCommandLines() {
+  if (process.platform !== 'win32') return [];
+  try {
+    const output = execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress',
+    ], { encoding: 'utf8', timeout: 10000 });
+    const parsed = JSON.parse(output || '[]');
+    const rows = Array.isArray(parsed) ? parsed : [parsed];
+    return rows.map(row => ({
+      pid: Number(row.ProcessId),
+      commandLine: row.CommandLine || '',
+    })).filter(row => Number.isInteger(row.pid));
+  } catch {
+    return [];
+  }
+}
+
+function getProcessCommandLine(pid) {
+  if (process.platform !== 'win32' || !pid) return '';
+  try {
+    const output = execFileSync('powershell.exe', [
+      '-NoProfile',
+      '-Command',
+      `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`,
+    ], { encoding: 'utf8', timeout: 5000 });
+    return output.trim();
+  } catch {
+    return '';
+  }
+}
+
+function getListeningProcessInfos(port, host = '127.0.0.1') {
+  return findListeningPids(port, host).map(pid => ({
+    pid,
+    commandLine: getProcessCommandLine(pid),
+  }));
+}
+
+function killProcessTree(pid) {
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    execFile('taskkill.exe', ['/PID', String(pid), '/T', '/F'], () => {});
+    return;
+  }
+  try { process.kill(pid, 'SIGTERM'); } catch {}
+}
+
+function attachOutputCallback(entry, callback) {
+  entry.process.stdout.on('data', (data) => callback(data.toString()));
+  entry.process.stderr.on('data', (data) => callback(data.toString()));
+}
+
+function attachExitHandler(name, entry) {
+  entry.process.on('exit', (code, signal) => {
+    const e = processes.get(name);
+    if (e && e._onExit) e._onExit(code, signal);
+  });
+}
+
 /**
  * 启动子进程
  * @param {string} name - 进程名称（如 'cloudflared', 'devspace'）
@@ -57,17 +161,23 @@ function spawnProcess(name, command, args = [], options = {}) {
     shell: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   };
+  const spawnOptions = { ...defaultOptions, ...options };
 
-  const child = spawn(command, args, { ...defaultOptions, ...options });
-  const entry = { process: child, pid: child.pid, startTime: Date.now(), retryCount: 0 };
+  const child = spawn(command, args, spawnOptions);
+  const entry = {
+    process: child,
+    pid: child.pid,
+    command,
+    args,
+    options: spawnOptions,
+    startTime: Date.now(),
+    retryCount: 0,
+    outputCallbacks: [],
+  };
 
   processes.set(name, entry);
   writePid(name, child.pid);
-
-  child.on('exit', (code, signal) => {
-    const e = processes.get(name);
-    if (e && e._onExit) e._onExit(code, signal);
-  });
+  attachExitHandler(name, entry);
 
   return child;
 }
@@ -78,8 +188,8 @@ function spawnProcess(name, command, args = [], options = {}) {
 function onOutput(name, callback) {
   const entry = processes.get(name);
   if (!entry || !entry.process) return;
-  entry.process.stdout.on('data', (data) => callback(data.toString()));
-  entry.process.stderr.on('data', (data) => callback(data.toString()));
+  entry.outputCallbacks.push(callback);
+  attachOutputCallback(entry, callback);
 }
 
 /**
@@ -94,31 +204,41 @@ function stop(name) {
       return resolve();
     }
 
+    const managedPid = getManagedPid(entry);
+    entry.stopping = true;
     const currentPid = readPid(name);
-    if (currentPid !== null && currentPid !== entry.pid) {
+    if (currentPid !== null && currentPid !== managedPid) {
       removePid(name);
       processes.delete(name);
       return resolve();
     }
 
-    const child = entry.process;
-    let killed = false;
-
-    const forceKillTimer = setTimeout(() => {
-      if (!killed) {
-        try { child.kill('SIGKILL'); } catch {}
-      }
-    }, 3000);
-
-    child.on('exit', () => {
-      killed = true;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearInterval(checkTimer);
       clearTimeout(forceKillTimer);
       removePid(name);
       processes.delete(name);
       resolve();
+    };
+
+    const checkTimer = setInterval(() => {
+      if (!isProcessAlive(managedPid)) finish();
+    }, 300);
+
+    const forceKillTimer = setTimeout(() => {
+      killProcessTree(managedPid);
+      setTimeout(finish, 1000);
+    }, 3000);
+
+    entry.process.once('exit', () => {
+      if (!entry.servicePid || !isProcessAlive(entry.servicePid)) finish();
     });
 
-    try { child.kill('SIGTERM'); } catch {}
+    try { killProcessTree(managedPid); } catch {}
+    if (!isProcessAlive(managedPid)) finish();
   });
 }
 
@@ -154,13 +274,30 @@ async function restart(name, command, args, options) {
 function getStatus() {
   const result = {};
   for (const [name, entry] of processes) {
+    const managedPid = getManagedPid(entry);
     result[name] = {
-      pid: entry.pid,
-      running: isProcessAlive(entry.pid),
+      pid: managedPid,
+      running: isProcessAlive(managedPid),
       uptime: Date.now() - entry.startTime,
     };
   }
   return result;
+}
+
+function restartEntry(name, entry) {
+  const child = spawn(entry.command, entry.args, entry.options);
+  entry.process = child;
+  entry.pid = child.pid;
+  entry.servicePid = null;
+  entry.servicePort = null;
+  entry.startTime = Date.now();
+  entry.stopping = false;
+  writePid(name, child.pid);
+  attachExitHandler(name, entry);
+  for (const callback of entry.outputCallbacks) {
+    attachOutputCallback(entry, callback);
+  }
+  return child;
 }
 
 /**
@@ -171,9 +308,12 @@ function guard(name, maxRetries = 1) {
   if (!entry) return;
 
   entry._onExit = (code, signal) => {
-    if (entry.retryCount < maxRetries && code !== 0 && signal !== 'SIGTERM' && signal !== 'SIGKILL') {
+    if (entry.stopping || code === 0 || signal === 'SIGTERM' || signal === 'SIGKILL') return;
+
+    if (entry.retryCount < maxRetries) {
       entry.retryCount++;
       console.warn(`[processManager] "${name}" exited unexpectedly (code=${code}, signal=${signal}), retrying (${entry.retryCount}/${maxRetries})...`);
+      restartEntry(name, entry);
       if (entry._onGuardTrigger) {
         entry._onGuardTrigger(name, code, signal, entry.retryCount);
       }
@@ -199,6 +339,48 @@ function onGuardExhausted(name, callback) {
   if (entry) entry._onGuardExhausted = callback;
 }
 
+async function cleanupDevSpaceProcesses() {
+  const entry = processes.get('devspace');
+  if (entry) entry.stopping = true;
+
+  const pids = selectDevSpaceServePids(listProcessCommandLines()).filter(pid => pid !== process.pid);
+  let cleaned = false;
+
+  for (const pid of pids) {
+    console.warn(`[processManager] Found stale DevSpace serve process (pid: ${pid}), cleaning up...`);
+    killProcessTree(pid);
+    await new Promise(r => setTimeout(r, 1000));
+    if (isProcessAlive(pid)) {
+      killProcessTree(pid);
+    }
+    cleaned = true;
+  }
+
+  removePid('devspace');
+  processes.delete('devspace');
+  return cleaned;
+}
+
+async function cleanupDevSpacePort(port = 7676, host = '127.0.0.1') {
+  const pids = findListeningPids(port, host).filter(pid => pid !== process.pid);
+  let cleaned = false;
+
+  for (const pid of pids) {
+    const commandLine = getProcessCommandLine(pid);
+    if (!isDevSpaceServeCommand(commandLine)) continue;
+
+    console.warn(`[processManager] Found stale DevSpace listener on port ${port} (pid: ${pid}), cleaning up...`);
+    killProcessTree(pid);
+    await new Promise(r => setTimeout(r, 1000));
+    if (isProcessAlive(pid)) {
+      killProcessTree(pid);
+    }
+    cleaned = true;
+  }
+
+  return cleaned;
+}
+
 /**
  * 清理残留进程中（本工具启动的）
  */
@@ -207,10 +389,10 @@ async function cleanupStaleProcesses() {
     const pid = readPid(name);
     if (pid !== null && isProcessAlive(pid)) {
       console.warn(`[processManager] Found stale "${name}" process (pid: ${pid}), cleaning up...`);
-      try { process.kill(pid, 'SIGTERM'); } catch {}
+      try { killProcessTree(pid); } catch {}
       await new Promise(r => setTimeout(r, 1000));
       if (isProcessAlive(pid)) {
-        try { process.kill(pid, 'SIGKILL'); } catch {}
+        killProcessTree(pid);
       }
     }
     removePid(name);
@@ -228,6 +410,13 @@ module.exports = {
   onGuardTrigger,
   onGuardExhausted,
   cleanupStaleProcesses,
+  cleanupDevSpaceProcesses,
+  cleanupDevSpacePort,
+  findListeningPids,
+  getListeningProcessInfos,
+  bindPortProcess,
+  isDevSpaceServeCommand,
+  selectDevSpaceServePids,
   isProcessAlive,
   readPid,
 };

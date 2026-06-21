@@ -26,13 +26,44 @@ export async function inspectDir(dir) {
   return res.json();
 }
 
-export async function setProjectDir(dir) {
-  const res = await fetch(`${BASE_URL}/api/project/dir`, {
+export async function fetchAuthorizedRoots() {
+  const res = await fetch(`${BASE_URL}/api/project/roots`);
+  return res.json();
+}
+
+export async function addAuthorizedRoot(dir) {
+  const res = await fetch(`${BASE_URL}/api/project/roots`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ dir }),
   });
   return res.json();
+}
+
+export async function pickAuthorizedRoot() {
+  const res = await fetch(`${BASE_URL}/api/project/pick-root`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+  });
+  return res.json();
+}
+
+export async function applyAuthorizedRoots() {
+  const res = await fetch(`${BASE_URL}/api/project/apply-roots`, { method: 'POST' });
+  return res.json();
+}
+
+export async function removeAuthorizedRoot(dir) {
+  const res = await fetch(`${BASE_URL}/api/project/roots`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dir }),
+  });
+  return res.json();
+}
+
+export async function setProjectDir(dir) {
+  return addAuthorizedRoot(dir);
 }
 
 export async function fetchMcpUrl() {

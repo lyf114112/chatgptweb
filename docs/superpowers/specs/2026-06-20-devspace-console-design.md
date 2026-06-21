@@ -126,7 +126,7 @@ chatgptweb/
 │       ├── components/
 │       │   ├── statusBar.js   # 顶部状态灯
 │       │   ├── launchPanel.js # 启动/停止按钮
-│       │   ├── projectDir.js  # 项目目录选择与体检
+│       │   ├── authorizedRoots.js # 授权项目列表与体检
 │       │   ├── credential.js  # MCP 地址 & 密码复制
 │       │   ├── credentialCopy.js # 复制后 60s 清剪贴板
 │       │   ├── envCheck.js    # 环境自检结果展示
@@ -156,7 +156,11 @@ chatgptweb/
 | POST | `/api/stop` | 停止所有子进程 |
 | GET | `/api/env-check` | 环境自检 |
 | GET | `/api/project/inspect?dir=...` | 目录体检 |
-| POST | `/api/project/dir` | 更换项目目录（body: `{dir}`） |
+| GET | `/api/project/roots` | 获取已授权项目列表 |
+| POST | `/api/project/roots` | 添加授权项目（body: `{dir}`） |
+| POST | `/api/project/apply-roots` | 只重启 DevSpace 以应用 allowedRoots，保留 tunnel/MCP URL，并返回连接凭据是否变化 |
+| DELETE | `/api/project/roots` | 移除授权项目（body: `{dir}`） |
+| POST | `/api/project/dir` | 兼容旧接口：添加授权项目（body: `{dir}`） |
 | GET | `/api/credential/mcp-url` | 获取 MCP 地址 |
 | GET | `/api/credential/password` | 获取 Owner 密码 |
 | GET | `/api/health` | 健康检查 |
@@ -400,7 +404,7 @@ ResourceInfo:
 启动编排（startup）：
   Step 1: envCheckService.check()
     → 缺失项 → 抛异常，返回安装指引
-  Step 2: projectInspector.inspect(currentDir)
+  Step 2: projectInspector.inspect(authorizedRoots[])
     → 严重警告 → 暂停，等用户确认
   Step 3: processManager.spawn('cloudflared', ...)
     → 启动 cloudflared tunnel --url http://127.0.0.1:7676
@@ -445,7 +449,8 @@ ResourceInfo:
     suggestion: string|null,  // 修复建议
     mcpUrl: string|null,      // 当前 MCP 地址（含 /mcp）
     tunnelUrl: string|null,   // 当前隧道域名
-    projectDir: string|null,  // 当前项目目录
+    authorizedRoots: string[], // 当前已授权项目列表
+    projectDir: string|null,  // 兼容字段，指向授权列表第一项
     timestamp: number
   }
 
@@ -485,7 +490,7 @@ ResourceInfo:
 
 - **statusBar** — 顶部状态灯 + 文字描述
 - **launchPanel** — 一键启动 / 停止 按钮 + 分步进度
-- **projectDir** — 项目目录展示 + 更换文件夹 + 体检结果
+- **authorizedRoots** — 授权项目列表展示 + 添加/移除 + 体检结果
 - **credential** — MCP 地址复制 + 密码显示/复制
 - **envCheck** — 环境自检结果 + 安装指引
 - **resourceInfo** — CPU / 内存占用

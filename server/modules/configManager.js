@@ -109,6 +109,45 @@ function rollback(backupPath) {
   console.log(`[configManager] Config rolled back from: ${sourcePath}`);
 }
 
+function normalizeRoots(roots) {
+  return (Array.isArray(roots) ? roots : [])
+    .filter(root => typeof root === 'string' && root.trim())
+    .map(root => root.trim());
+}
+
+function addAllowedRootToConfig(config, dir) {
+  const allowedRoots = normalizeRoots(config.allowedRoots);
+  const nextDir = String(dir || '').trim();
+  if (nextDir && !allowedRoots.includes(nextDir)) {
+    allowedRoots.push(nextDir);
+  }
+  return { ...config, allowedRoots };
+}
+
+function removeAllowedRootFromConfig(config, dir) {
+  const targetDir = String(dir || '').trim();
+  const allowedRoots = normalizeRoots(config.allowedRoots).filter(root => root !== targetDir);
+  return { ...config, allowedRoots };
+}
+
+/**
+ * 追加一个授权根目录，不移除现有目录
+ */
+function addAllowedRoot(dir) {
+  const nextConfig = addAllowedRootToConfig(read(), dir);
+  write({ allowedRoots: nextConfig.allowedRoots });
+  return nextConfig.allowedRoots;
+}
+
+/**
+ * 移除一个授权根目录
+ */
+function removeAllowedRoot(dir) {
+  const nextConfig = removeAllowedRootFromConfig(read(), dir);
+  write({ allowedRoots: nextConfig.allowedRoots });
+  return nextConfig.allowedRoots;
+}
+
 /**
  * 更新 allowedRoots
  */
@@ -142,6 +181,11 @@ module.exports = {
   write,
   backup,
   rollback,
+  normalizeRoots,
+  addAllowedRootToConfig,
+  removeAllowedRootFromConfig,
+  addAllowedRoot,
+  removeAllowedRoot,
   updateAllowedRoots,
   updatePublicBaseUrl,
   getConfigPath,

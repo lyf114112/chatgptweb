@@ -27,6 +27,24 @@ function checkPort(port, host = '127.0.0.1') {
   });
 }
 
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function waitForPort(port, options = {}) {
+  const timeoutMs = options.timeoutMs || 30000;
+  const intervalMs = options.intervalMs || 500;
+  const host = options.host || '127.0.0.1';
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    if (await checkPort(port, host)) return true;
+    await wait(intervalMs);
+  }
+
+  return await checkPort(port, host);
+}
+
 /**
  * 检查 MCP 端点是否可达
  */
@@ -134,6 +152,7 @@ function onHealthChange(callback) {
 module.exports = {
   check,
   checkPort,
+  waitForPort,
   checkMcpReachable,
   startPolling,
   stopPolling,

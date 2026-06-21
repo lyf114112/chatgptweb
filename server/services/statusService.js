@@ -20,8 +20,15 @@ let currentState = {
   mcpUrl: null,
   tunnelUrl: null,
   projectDir: null,
+  authorizedRoots: [],
   timestamp: Date.now(),
 };
+
+function normalizeRoots(roots) {
+  return (Array.isArray(roots) ? roots : [])
+    .filter(root => typeof root === 'string' && root.trim())
+    .map(root => root.trim());
+}
 
 /**
  * 获取当前状态
@@ -118,10 +125,25 @@ function setIdle() {
 }
 
 /**
- * 更新项目目录
+ * 更新授权项目列表
+ */
+function setAuthorizedRoots(roots) {
+  const authorizedRoots = normalizeRoots(roots);
+  setState({
+    authorizedRoots,
+    projectDir: authorizedRoots[0] || null,
+  });
+}
+
+/**
+ * 更新项目目录（兼容旧调用）
  */
 function setProjectDir(dir) {
-  setState({ projectDir: dir });
+  const nextDir = typeof dir === 'string' && dir.trim() ? dir.trim() : null;
+  setState({
+    projectDir: nextDir,
+    authorizedRoots: nextDir ? [nextDir] : [],
+  });
 }
 
 /**
@@ -147,6 +169,7 @@ module.exports = {
   setError,
   setStopped,
   setIdle,
+  setAuthorizedRoots,
   setProjectDir,
   onStateChange,
   offStateChange,

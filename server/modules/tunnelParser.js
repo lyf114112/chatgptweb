@@ -1,6 +1,7 @@
 // server/modules/tunnelParser.js
 const TUNNEL_URL_REGEX = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
 const CAPTURE_TIMEOUT_MS = 30000;
+const processManager = require('./processManager');
 
 let currentUrl = null;
 let urlChangeCallback = null;
@@ -9,16 +10,15 @@ let watching = false;
 let captureTimer = null;
 
 /**
- * 开始监听 cloudflared 子进程输出
+ * 开始监听 cloudflared 输出
  * @param {ChildProcess} childProcess - processManager 启动的 cloudflared 进程
  */
-function startWatching(childProcess) {
+function startWatching() {
   stopWatching();
   watching = true;
   currentUrl = null;
 
-  childProcess.stdout.on('data', onData);
-  childProcess.stderr.on('data', onData);
+  processManager.onOutput('cloudflared', onData);
 
   captureTimer = setTimeout(() => {
     if (!currentUrl && timeoutCallback) {

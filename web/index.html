@@ -44,17 +44,21 @@
 
     <!-- 地址变更横幅 -->
     <div class="banner banner-warning" id="banner-url-change" style="display:none;">
-      ⚠ 地址已更新，请在 ChatGPT 中重连。
+      ⚠ 地址已更新；如果 ChatGPT 端 MCP 不可编辑，请删除旧连接后重新添加。
       <button class="btn btn-sm" onclick="copyMcpUrl()">📋 复制新 MCP 地址</button>
     </div>
 
-    <!-- 项目目录 -->
+    <!-- 授权项目 -->
     <section class="card">
-      <div class="card-header">📁 项目目录</div>
+      <div class="card-header">📁 已授权项目</div>
       <div class="card-body">
-        <div class="project-dir-row">
-          <span class="project-dir-path" id="project-dir-path">未选择</span>
-          <button class="btn btn-sm" id="btn-change-dir" onclick="handleChangeDir()">📂 更换文件夹</button>
+        <p class="project-dir-help">列表中的目录都会写入 DevSpace allowedRoots，ChatGPT 可能访问这些项目。</p>
+        <div class="project-dir-list" id="authorized-roots-list">
+          <div class="project-dir-empty">未添加授权项目</div>
+        </div>
+        <div class="project-dir-actions">
+          <button class="btn btn-sm" id="btn-add-root" onclick="handleAddRoot()">📂 添加授权项目</button>
+          <button class="btn btn-sm" id="btn-apply-roots" onclick="handleApplyRoots()" disabled>🔁 应用授权列表</button>
         </div>
         <div class="project-dir-status" id="project-dir-status"></div>
       </div>
@@ -66,13 +70,13 @@
       <div class="card-body">
         <code class="mcp-url" id="mcp-url-display">尚未获取</code>
         <button class="btn btn-primary btn-sm" id="btn-copy-mcp" onclick="copyMcpUrl()">📋 一键复制 MCP 地址</button>
-        <p class="hint" id="mcp-hint" style="display:none;">⚠ 地址变化后需在 ChatGPT 端更新</p>
+        <p class="hint" id="mcp-hint" style="display:none;">⚠ OpenAI 网页端若不可编辑 MCP，请删除旧连接后重新添加</p>
       </div>
     </section>
 
-    <!-- 连接密码 -->
+    <!-- 连接凭据 -->
     <section class="card">
-      <div class="card-header">🔑 连接密码（ChatGPT 弹窗时填）</div>
+      <div class="card-header">🔑 连接凭据（ChatGPT 弹窗时填）</div>
       <div class="card-body">
         <div class="password-row">
           <span class="password-masked" id="password-display">••••••••</span>
@@ -97,9 +101,6 @@
       </div>
     </section>
   </div>
-
-  <!-- 隐藏的文件选择器（用于目录选择） -->
-  <input type="file" id="dir-picker" webkitdirectory directory style="display:none;" onchange="handleDirPicked(event)">
 
   <script type="module" src="/js/app.js"></script>
 </body>

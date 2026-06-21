@@ -1,8 +1,11 @@
 // server/services/envCheckService.js
-const { exec } = require('child_process');
+const { exec, execFile } = require('child_process');
+const fs = require('fs');
 const util = require('util');
 const execAsync = util.promisify(exec);
+const execFileAsync = util.promisify(execFile);
 const healthChecker = require('../modules/healthChecker');
+const processManager = require('../modules/processManager');
 
 const CHECKS = [
   {
@@ -22,12 +25,11 @@ const CHECKS = [
   },
   {
     name: 'Git Bash',
-    checkCmd: 'git --exec-prefix',
-    versionRegex: null,
+    checkCmd: 'bash.exe --version',
+    versionRegex: /GNU bash, version\s+([\w.()-]+)/,
     downloadUrl: 'https://git-scm.com/',
     installGuide: '前往 git-scm.com 下载安装 Git for Windows',
-    extraCheck: 'bash.exe',
-    extraCheckCmd: 'where bash.exe',
+    customCheck: checkGitBash,
   },
   {
     name: 'cloudflared',
@@ -37,6 +39,31 @@ const CHECKS = [
     installGuide: '前往 Cloudflare 官方文档下载 cloudflared',
   },
 ];
+
+async function runVersionCommand(command, args = []) {
+  const { stdout } = await execFileAsync(command, args, { timeout: 5000 });
+  return stdout;
+}
+
+async function checkGitBash() {
+  const candidates = [
+    'bash.exe',
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+    'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
+    'C:\\Program Files (x86)\\Git\\usr\\bin\\bash.exe',
+  ];
+
+  for (const command of candidates) {
+    if (command !== 'bash.exe' && !fs.existsSync(command)) continue;
+    try {
+      const stdout = await runVersionCommand(command, ['--version']);
+      return { stdout };
+    } catch {}
+  }
+
+  throw new Error('bash.exe not found');
+}
 
 /**
  * 执行环境自检
@@ -54,21 +81,13 @@ async function check() {
     };
 
     try {
-      const { stdout } = await execAsync(chk.checkCmd, { timeout: 5000 });
+      const { stdout } = chk.customCheck
+        ? await chk.customCheck()
+        : await execAsync(chk.checkCmd, { timeout: 5000 });
       result.installed = true;
       if (chk.versionRegex) {
         const match = stdout.match(chk.versionRegex);
         if (match) result.version = match[1];
-      }
-
-      // Git Bash 额外验证 bash.exe 可执行路径
-      if (chk.extraCheck && chk.extraCheckCmd) {
-        try {
-          await execAsync(chk.extraCheckCmd, { timeout: 5000 });
-        } catch {
-          result.installed = false;
-          result.installGuide += '（bash.exe 未找到，请确认 Git 安装时选择了添加到 PATH）';
-        }
       }
     } catch {
       result.installed = false;
@@ -77,14 +96,17 @@ async function check() {
     items.push(result);
   }
 
-  // 端口 7676 可用性检查
-  const portAvailable = !(await healthChecker.checkPort(7676));
+  // 端口 7676 可用性检查。环境自检只观察，不清理运行中的 DevSpace。
+  const portInUse = await healthChecker.checkPort(7676);
+  const listeners = portInUse ? processManager.getListeningProcessInfos(7676) : [];
+  const usedByDevSpace = listeners.some(info => processManager.isDevSpaceServeCommand(info.commandLine));
+  const portAvailable = !portInUse || usedByDevSpace;
   items.push({
     name: '7676 端口',
     installed: portAvailable,
     version: null,
     downloadUrl: '',
-    installGuide: portAvailable ? '' : '端口 7676 被占用，请关闭占用进程或稍后重试',
+    installGuide: portAvailable ? (usedByDevSpace ? '端口 7676 当前由 DevSpace 使用' : '') : '端口 7676 被其他程序占用，请关闭占用进程或稍后重试',
   });
 
   // Node.js 版本检查

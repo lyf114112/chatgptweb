@@ -111,6 +111,12 @@ body {
 .btn-primary:hover:not(:disabled) { background: var(--color-primary-hover); }
 .btn-danger { background: var(--color-danger); color: #fff; }
 .btn-danger:hover:not(:disabled) { background: var(--color-danger-hover); }
+.btn-subtle-danger {
+  background: #fff;
+  color: var(--color-danger);
+  border: 1px solid #f1c4be;
+}
+.btn-subtle-danger:hover:not(:disabled) { background: #fff4f2; }
 .btn-sm { padding: 6px 12px; font-size: 0.82rem; }
 
 /* Launch section */
@@ -166,6 +172,35 @@ body {
 /* Project dir */
 .project-dir-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .project-dir-path { font-family: 'Consolas', monospace; font-size: 0.88rem; word-break: break-all; flex: 1; }
+.project-dir-help { font-size: 0.82rem; color: var(--color-text-light); margin-bottom: 10px; }
+.project-dir-list { display: grid; gap: 8px; }
+.project-dir-empty {
+  color: var(--color-text-light);
+  font-size: 0.88rem;
+  padding: 4px 0;
+}
+.authorized-root-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.authorized-root-item:last-child { border-bottom: none; }
+.authorized-root-path {
+  flex: 1;
+  min-width: 0;
+  font-family: 'Consolas', monospace;
+  font-size: 0.86rem;
+  word-break: break-all;
+}
+.project-dir-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
 .project-dir-status { margin-top: 8px; font-size: 0.82rem; }
 .project-dir-status .ok { color: var(--color-success); }
 .project-dir-status .warn { color: var(--color-warning); }
@@ -197,3 +232,10 @@ body {
 
 /* Resource */
 .resource-row { font-size: 0.82rem; color: var(--color-text-light); display: flex; gap: 4px; }
+
+@media (max-width: 420px) {
+  .authorized-root-item {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

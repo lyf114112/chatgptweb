@@ -1,5 +1,6 @@
 // server/index.js
 const express = require('express');
+const fs = require('fs');
 const path = require('path');
 const net = require('net');
 const { execSync } = require('child_process');
@@ -93,10 +94,10 @@ async function init() {
   // 清理残留进程
   await processManager.cleanupStaleProcesses();
 
-  // 从 config.json 恢复项目目录
+  // 从 config.json 恢复授权项目列表
   const config = configManager.read();
   if (config.allowedRoots && config.allowedRoots.length > 0) {
-    statusService.setProjectDir(config.allowedRoots[0]);
+    statusService.setAuthorizedRoots(config.allowedRoots);
   }
 
   // 启动健康检查轮询
@@ -116,16 +117,47 @@ async function init() {
   }, 10000);
 }
 
+function getEdgeAppCandidates(apps) {
+  const candidates = [
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+  ].filter(candidate => candidate && fs.existsSync(candidate));
+
+  if (apps && apps.edge) {
+    if (Array.isArray(apps.edge)) {
+      candidates.push(...apps.edge);
+    } else {
+      candidates.push(apps.edge);
+    }
+  }
+
+  candidates.push('msedge');
+  return [...new Set(candidates)];
+}
+
+async function openControlPage(url) {
+  try {
+    const { default: open, apps } = await import('open');
+    try {
+      await open(url, { app: { name: getEdgeAppCandidates(apps) } });
+      console.log('[DevSpace 控制台] 已使用 Microsoft Edge 打开控制台');
+    } catch (err) {
+      console.warn(`[DevSpace 控制台] 无法使用 Microsoft Edge 打开，改用默认浏览器：${err.message}`);
+      await open(url);
+    }
+  } catch {
+    console.log(`[DevSpace 控制台] 请手动打开 Microsoft Edge 访问: ${url}`);
+  }
+}
+
 // 启动 Express 服务（先清理端口占用）
 cleanupControlPort(CONTROL_PORT).then(() => {
   app.listen(CONTROL_PORT, '127.0.0.1', () => {
-    console.log(`[DevSpace 控制台] 服务已启动: http://127.0.0.1:${CONTROL_PORT}`);
+    const controlUrl = `http://127.0.0.1:${CONTROL_PORT}`;
+    console.log(`[DevSpace 控制台] 服务已启动: ${controlUrl}`);
     init().then(() => {
-      import('open').then(mod => {
-        if (mod.default) mod.default(`http://127.0.0.1:${CONTROL_PORT}`);
-      }).catch(() => {
-        console.log(`[DevSpace 控制台] 请手动打开浏览器访问: http://127.0.0.1:${CONTROL_PORT}`);
-      });
+      openControlPage(controlUrl);
     });
   });
 });

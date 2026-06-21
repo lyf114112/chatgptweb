@@ -1,5 +1,6 @@
 // server/api/router.js
 const express = require('express');
+const { execFile } = require('child_process');
 const router = express.Router();
 
 const launchService = require('../services/launchService');
@@ -82,13 +83,105 @@ router.get('/api/status', (req, res) => {
   res.json(statusService.getStatus());
 });
 
+function getAuthorizedRoots() {
+  return configManager.normalizeRoots(configManager.read().allowedRoots);
+}
+
+function isDevSpaceRunning() {
+  const status = processManager.getStatus();
+  return Boolean(status.devspace && status.devspace.running);
+}
+
+function hasBlockingInspection(inspection) {
+  const warnings = Array.isArray(inspection.warnings) ? inspection.warnings : [];
+  return inspection.isEmpty ||
+    inspection.hasInvalidFiles ||
+    warnings.some(w => w.includes('目录不存在') || w.includes('不是目录'));
+}
+
+function pickDirectory() {
+  const script = `
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+Add-Type -AssemblyName System.Windows.Forms
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = '选择要授权给 ChatGPT 的项目目录'
+$dialog.ShowNewFolderButton = $false
+$owner = New-Object System.Windows.Forms.Form
+$owner.TopMost = $true
+$owner.ShowInTaskbar = $false
+$owner.WindowState = [System.Windows.Forms.FormWindowState]::Minimized
+$owner.Add_Shown({ $owner.Activate() })
+$result = $dialog.ShowDialog($owner)
+if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
+  Write-Output $dialog.SelectedPath
+}
+$owner.Dispose()
+`;
+
+  return new Promise((resolve, reject) => {
+    execFile('powershell.exe', [
+      '-NoProfile',
+      '-STA',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-Command',
+      script,
+    ], { encoding: 'utf8', timeout: 120000 }, (err, stdout, stderr) => {
+      if (err) {
+        err.message = stderr ? `${err.message}: ${stderr.trim()}` : err.message;
+        reject(err);
+        return;
+      }
+      resolve(stdout.trim());
+    });
+  });
+}
+
+function buildRootsResponse(extra = {}) {
+  const roots = getAuthorizedRoots();
+  return {
+    ok: true,
+    roots,
+    authorizedRoots: roots,
+    requiresRestart: isDevSpaceRunning(),
+    ...extra,
+  };
+}
+
+function addAuthorizedRoot(req, res) {
+  const { dir } = req.body;
+  if (!dir) {
+    return res.status(400).json({ error: '缺少 dir 参数' });
+  }
+
+  const inspection = projectInspector.inspect(dir);
+  if (hasBlockingInspection(inspection)) {
+    return res.status(400).json({ error: '目录无效', inspection });
+  }
+
+  const config = configManager.read();
+  const currentRoots = configManager.normalizeRoots(config.allowedRoots);
+  const nextConfig = configManager.addAllowedRootToConfig(config, dir);
+  const alreadyExists = currentRoots.includes(String(dir).trim());
+
+  if (!alreadyExists) {
+    configManager.write({ allowedRoots: nextConfig.allowedRoots });
+  }
+
+  console.log(`[project] 授权项目已${alreadyExists ? '存在' : '添加'}: ${String(dir).trim()}`);
+  statusService.setAuthorizedRoots(nextConfig.allowedRoots);
+  res.json(buildRootsResponse({ inspection, alreadyExists }));
+}
+
 // 一键启动
 router.post('/api/launch', async (req, res) => {
   if (launchService.isLaunching()) {
     return res.status(409).json({ error: '启动正在进行中' });
   }
   try {
-    launchService.startup();
+    launchService.startup().catch((err) => {
+      console.error('[launchService] Startup failed:', err.message);
+    });
     res.json({ ok: true, message: '启动流程已触发' });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -125,20 +218,62 @@ router.get('/api/project/inspect', (req, res) => {
   res.json(result);
 });
 
-// 更换项目目录
-router.post('/api/project/dir', (req, res) => {
-  const { dir } = req.body;
+// 授权项目列表
+router.get('/api/project/roots', (req, res) => {
+  res.json(buildRootsResponse());
+});
+
+// 添加授权项目
+router.post('/api/project/roots', addAuthorizedRoot);
+
+// 应用授权项目列表：只重启 DevSpace，保留 cloudflared 隧道和 MCP 地址
+router.post('/api/project/apply-roots', async (req, res) => {
+  try {
+    const result = await launchService.restartDevSpace();
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 打开系统文件夹选择器并添加授权项目
+router.post('/api/project/pick-root', async (req, res) => {
+  try {
+    const dir = await pickDirectory();
+    if (!dir) {
+      console.log('[project] 用户取消了授权项目选择');
+      return res.json(buildRootsResponse({ cancelled: true }));
+    }
+    req.body = { ...req.body, dir };
+    addAuthorizedRoot(req, res);
+  } catch (err) {
+    console.error('[project] 打开文件夹选择器失败:', err.message);
+    res.status(500).json({ error: '无法打开系统文件夹选择器', detail: err.message });
+  }
+});
+
+// 移除授权项目
+router.delete('/api/project/roots', (req, res) => {
+  const dir = req.body.dir || req.query.dir;
   if (!dir) {
     return res.status(400).json({ error: '缺少 dir 参数' });
   }
-  const inspection = projectInspector.inspect(dir);
-  if (inspection.isEmpty || inspection.hasInvalidFiles) {
-    return res.status(400).json({ error: '目录无效', inspection });
+
+  const config = configManager.read();
+  const currentRoots = configManager.normalizeRoots(config.allowedRoots);
+  const targetDir = String(dir).trim();
+  if (!currentRoots.includes(targetDir)) {
+    return res.status(404).json({ error: '目录不在授权列表中', roots: currentRoots });
   }
-  configManager.updateAllowedRoots(dir);
-  statusService.setProjectDir(dir);
-  res.json({ ok: true, inspection });
+
+  const nextConfig = configManager.removeAllowedRootFromConfig(config, targetDir);
+  configManager.write({ allowedRoots: nextConfig.allowedRoots });
+  statusService.setAuthorizedRoots(nextConfig.allowedRoots);
+  res.json(buildRootsResponse({ removed: targetDir }));
 });
+
+// 旧接口兼容：现在语义是添加授权项目，而不是替换项目目录
+router.post('/api/project/dir', addAuthorizedRoot);
 
 // 获取 MCP 地址
 router.get('/api/credential/mcp-url', (req, res) => {
@@ -147,11 +282,19 @@ router.get('/api/credential/mcp-url', (req, res) => {
   res.json({ mcpUrl, tunnelUrl });
 });
 
-// 获取 Owner 密码
+// 获取连接凭据
 router.get('/api/credential/password', (req, res) => {
-  const password = authManager.getPassword();
-  const masked = authManager.getMaskedPassword();
-  res.json({ password, masked, length: authManager.getPasswordLength() });
+  const credential = authManager.getCredential();
+  res.json({
+    password: credential.value,
+    credential: credential.value,
+    masked: credential.masked,
+    length: credential.length,
+    label: credential.label,
+    source: credential.source,
+    exists: credential.exists,
+    reason: credential.reason,
+  });
 });
 
 // 健康检查

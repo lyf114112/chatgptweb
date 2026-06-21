@@ -31,11 +31,13 @@ npm run dev
 ## 使用流程
 
 1. 打开控制台 → 环境自检自动运行
-2. 点击「📂 更换文件夹」选择你的项目目录
+2. 点击「📂 添加授权项目」选择一个或多个项目目录
 3. 点击「🔘 一键启动」→ 等待 7 步进度完成
 4. 🟢 已连接 → 复制 MCP 地址 + 密码
 5. 粘贴到 ChatGPT 应用配置 → 连接 → 输入密码
 6. 开始使用！
+
+> 已授权项目列表中的所有目录都会写入 DevSpace allowedRoots，ChatGPT 可能访问列表里的每个目录。连接中添加或移除目录时，MCP 地址不会变，连接凭据按设计也不会被改写；如果 DevSpace 正在运行，请点击「🔁 应用授权列表」让 DevSpace 重新读取 allowedRoots，页面会自动校验凭据是否变化。
 
 ## 环境要求
 
@@ -53,7 +55,7 @@ npm run dev
 chatgptweb/
 ├── server/                     # Node.js 后端
 │   ├── index.js                # 入口：启动 Express + 打开浏览器
-│   ├── api/router.js           # 路由：10 个 REST 端点 + SSE 事件流
+│   ├── api/router.js           # 路由：REST 端点 + SSE 事件流
 │   ├── services/               # 业务编排层
 │   │   ├── launchService.js    # 一键启停（7 步编排 + 失败回滚）
 │   │   ├── statusService.js   # 状态机管理

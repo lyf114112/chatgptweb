@@ -26,7 +26,7 @@ DevSpace（`@waishnav/devspace`）是一个自托管 MCP Server，能让 ChatGPT
 
 但面向小白产品化时，不应照搬该顺序。更合理的产品流程应为：
 ```
-选择项目目录 → 启动 cloudflared → 自动抓取公网 URL
+添加授权项目 → 启动 cloudflared → 自动抓取公网 URL
 → 写入/更新 DevSpace config → 启动 devspace serve
 → 展示可复制的 MCP 地址与 Owner 密码
 ```
@@ -140,7 +140,7 @@ DevSpace（`@waishnav/devspace`）是一个自托管 MCP Server，能让 ChatGPT
 
 #### F2 一键启停
 - 「启动」单击后，工具按序自动执行：
-  1. 校验/选择项目目录；
+  1. 校验已授权项目列表；
   2. 启动 cloudflared 隧道（指向 `http://127.0.0.1:7676`）；
   3. 实时读取输出，正则抓取 `https://xxxx.trycloudflare.com`；
   4. 备份并更新 `~/.devspace/config.json` 中的 `publicBaseUrl` 与 `allowedRoots`；
@@ -154,10 +154,11 @@ DevSpace（`@waishnav/devspace`）是一个自托管 MCP Server，能让 ChatGPT
 - 启动中显示分步进度（见 8.1）。
 - 异常态显示**具体原因 + 操作建议**。
 
-#### F4 项目目录可视化管理与体检
-- 「更换文件夹」调用系统文件夹选择器，选择/更换 `allowedRoots`。
-- 选择后自动写入 config 并**自动重启 devspace serve** 使其生效。
-- 当前授权目录在界面醒目展示。
+#### F4 授权项目列表管理与体检
+- 「添加授权项目」调用系统文件夹选择器，追加写入 `allowedRoots`，不默认移除旧目录。
+- 页面醒目展示「当前已授权项目列表」，并明确提示列表中的所有目录都可能被 ChatGPT 访问。
+- 连接中添加目录时，先写入 `allowedRoots`；如果健康检查/探测发现运行中的 DevSpace 未应用新目录，则提示「需要重启 DevSpace 以应用新目录」。
+- 支持手动移除旧目录；移除时提示「可能需要重启 DevSpace 后生效」，避免用户误以为当前连接已立即收窄权限。
 - 增加目录体检：
   - 空目录警告；
   - 仅包含 `nul` 等无效文件时提示；
@@ -205,7 +206,7 @@ DevSpace（`@waishnav/devspace`）是一个自托管 MCP Server，能让 ChatGPT
 
 | 编号 | 功能 | 说明 |
 | --- | --- | --- |
-| F13 | 多项目目录管理 | 允许授权多个根目录，按项目快速切换 |
+| F13 | 多项目授权管理 | 允许授权多个根目录，支持添加/移除授权列表 |
 | F14 | 日志查看与导出 | 集中查看 cloudflared/devspace 日志，一键导出便于排障；默认脱敏 |
 | F15 | 自动更新 | 应用自更新，避免版本碎片 |
 | F16 | 多语言 | 中/英 |
@@ -219,7 +220,7 @@ DevSpace（`@waishnav/devspace`）是一个自托管 MCP Server，能让 ChatGPT
 ```
 打开 App
  → 环境自检（缺则引导安装）
- → 选择项目目录
+ → 添加授权项目
  → 目录体检（空目录/非项目根目录则提示确认）
  → 点「一键启动」
       ↳ 进度：启动隧道 → 抓取地址 → 备份并写入配置 → 启动服务 → 健康检查
@@ -265,9 +266,9 @@ DevSpace（`@waishnav/devspace`）是一个自托管 MCP Server，能让 ChatGPT
 │                                              │
 │     [  🔘 一键启动  ]     [  ⏹ 停止  ]       │
 ├──────────────────────────────────────────────┤
-│ 📁 项目目录                                   │
-│    E:\AI\PPT            [ 📂 更换文件夹 ]    │
-│    ✓ 已识别为项目目录                         │
+│ 📁 已授权项目                                 │
+│    E:\AI\PPT            [ 移除 ]              │
+│    [ 📂 添加授权项目 ]                        │
 ├──────────────────────────────────────────────┤
 │ 🌐 给 ChatGPT 填的地址                        │
 │    https://xxxx.trycloudflare.com/mcp        │
@@ -459,7 +460,7 @@ DevSpace（`@waishnav/devspace`）是一个自托管 MCP Server，能让 ChatGPT
 | 环节 | 当前（手工） | 本产品 |
 | --- | --- | --- |
 | 启动 | 手开 2~3 个终端窗口 | 一键 |
-| 改项目目录 | 手编 config.json | 文件夹选择器 + 目录体检 |
+| 管理授权项目 | 手编 config.json | 授权列表 + 文件夹选择器 + 目录体检 |
 | 地址失效 | 不知原因，手动排查 | 本地自动同步 + ChatGPT 更新提示 |
 | 复制地址/密码 | 手拼 `/mcp`、手 cat 文件 | 一键复制完整地址与密码 |
 | 出错 | 英文堆栈 | 红字 + 操作建议 |

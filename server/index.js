@@ -10,6 +10,7 @@ const statusService = require('./services/statusService');
 const resourceMonitor = require('./modules/resourceMonitor');
 const healthChecker = require('./modules/healthChecker');
 const configManager = require('./modules/configManager');
+const logger = require('./modules/logger').getLogger('DevSpace 控制台');
 
 const CONTROL_PORT = process.env.CONTROL_PORT || 3456;
 
@@ -39,7 +40,7 @@ async function cleanupControlPort(port) {
   const inUse = await isPortInUse(port);
   if (!inUse) return;
 
-  console.warn(`[DevSpace 控制台] 端口 ${port} 被占用，尝试清理...`);
+  logger.warn(`端口 ${port} 被占用，尝试清理...`);
   try {
     // Windows: 使用 netstat 找到占用端口的 PID
     const output = execSync(`netstat -ano | findstr :${port} | findstr LISTENING`, {
@@ -51,7 +52,7 @@ async function cleanupControlPort(port) {
       const parts = line.trim().split(/\s+/);
       const pid = parseInt(parts[parts.length - 1], 10);
       if (pid && pid !== process.pid) {
-        console.warn(`[DevSpace 控制台] 发现占用进程 PID: ${pid}，正在终止...`);
+        logger.warn(`发现占用进程 PID: ${pid}，正在终止...`);
         try {
           process.kill(pid, 'SIGTERM');
           await new Promise(r => setTimeout(r, 1000));
@@ -71,10 +72,10 @@ async function cleanupControlPort(port) {
 
   // 清理后再次检查
   if (await isPortInUse(port)) {
-    console.error(`[DevSpace 控制台] 端口 ${port} 仍被占用，无法清理。请手动关闭占用进程后重试。`);
+    logger.error(`端口 ${port} 仍被占用，无法清理。请手动关闭占用进程后重试。`);
     process.exit(1);
   }
-  console.log(`[DevSpace 控制台] 端口 ${port} 已清理`);
+  logger.info(`端口 ${port} 已清理`);
 }
 
 const app = express();
@@ -141,13 +142,13 @@ async function openControlPage(url) {
     const { default: open, apps } = await import('open');
     try {
       await open(url, { app: { name: getEdgeAppCandidates(apps) } });
-      console.log('[DevSpace 控制台] 已使用 Microsoft Edge 打开控制台');
+      logger.info('已使用 Microsoft Edge 打开控制台');
     } catch (err) {
-      console.warn(`[DevSpace 控制台] 无法使用 Microsoft Edge 打开，改用默认浏览器：${err.message}`);
+      logger.warn(`无法使用 Microsoft Edge 打开，改用默认浏览器：${err.message}`);
       await open(url);
     }
   } catch {
-    console.log(`[DevSpace 控制台] 请手动打开 Microsoft Edge 访问: ${url}`);
+    logger.info(`请手动打开 Microsoft Edge 访问: ${url}`);
   }
 }
 
@@ -155,7 +156,7 @@ async function openControlPage(url) {
 cleanupControlPort(CONTROL_PORT).then(() => {
   app.listen(CONTROL_PORT, '127.0.0.1', () => {
     const controlUrl = `http://127.0.0.1:${CONTROL_PORT}`;
-    console.log(`[DevSpace 控制台] 服务已启动: ${controlUrl}`);
+    logger.info(`服务已启动: ${controlUrl}`);
     init().then(() => {
       openControlPage(controlUrl);
     });
@@ -164,7 +165,7 @@ cleanupControlPort(CONTROL_PORT).then(() => {
 
 // 优雅退出
 process.on('SIGINT', async () => {
-  console.log('\n[DevSpace 控制台] 正在退出...');
+  logger.info('正在退出...');
   healthChecker.stopPolling();
   resourceMonitor.stopMonitoring();
   await processManager.stopAll();

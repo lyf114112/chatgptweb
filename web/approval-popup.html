@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Shell 审批</title>
+  <link rel="stylesheet" href="/css/style.css">
+</head>
+<body class="approval-popup-page">
+  <main class="approval-popup-shell">
+    <header class="popup-header">
+      <h1>⚡ Shell 审批</h1>
+      <div class="popup-connection" id="popup-connection">
+        <span class="popup-connection-dot"></span>
+        <span id="popup-connection-text">连接中</span>
+      </div>
+    </header>
+
+    <section class="popup-approval-region" aria-live="polite">
+      <div class="approval-list" id="approval-list"></div>
+      <div class="approval-empty-state" id="approval-empty-state">
+        <div class="approval-empty-icon">🛡</div>
+        <div>暂无待审批命令</div>
+      </div>
+    </section>
+
+    <section class="approval-history-section">
+      <h2>最近记录</h2>
+      <div class="approval-history-list" id="approval-history-list">
+        <div class="approval-history-empty">暂无记录</div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/js/approval-popup.js"></script>
+</body>
+</html>

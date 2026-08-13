@@ -6,6 +6,7 @@ const execAsync = util.promisify(exec);
 const execFileAsync = util.promisify(execFile);
 const healthChecker = require('../modules/healthChecker');
 const processManager = require('../modules/processManager');
+const devspaceStateStore = require('../modules/devspaceStateStore');
 
 const CHECKS = [
   {
@@ -107,6 +108,27 @@ async function check() {
     version: null,
     downloadUrl: '',
     installGuide: portAvailable ? (usedByDevSpace ? '端口 7676 当前由 DevSpace 使用' : '') : '端口 7676 被其他程序占用，请关闭占用进程或稍后重试',
+  });
+
+  const persistence = devspaceStateStore.checkPersistenceSupport();
+  let sqliteGuide = '';
+  if (!persistence.sqliteAvailable) {
+    sqliteGuide = `better-sqlite3 无法加载：${persistence.error || '未知错误'}；请运行 npm install 或 npm rebuild better-sqlite3`;
+  } else if (!persistence.runtimeSupportsOAuth) {
+    sqliteGuide = '当前 @waishnav/devspace 运行时代码缺少 SQLite OAuth 持久化文件，请重新 npm install';
+  } else if (!persistence.databaseExists) {
+    sqliteGuide = `首次启动后会自动创建：${persistence.paths.databasePath}`;
+  } else if (!persistence.oauthReady) {
+    sqliteGuide = 'SQLite 状态库存在，但尚未包含 OAuth 表；DevSpace 下次启动会尝试自动迁移';
+  } else {
+    sqliteGuide = `OAuth 状态库已就绪：${persistence.paths.databasePath}`;
+  }
+  items.push({
+    name: 'DevSpace SQLite OAuth',
+    installed: persistence.ok,
+    version: persistence.sqliteVersion,
+    downloadUrl: '',
+    installGuide: sqliteGuide,
   });
 
   // Node.js 版本检查

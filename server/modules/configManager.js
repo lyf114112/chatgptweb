@@ -1,6 +1,7 @@
 // server/modules/configManager.js
 const fs = require('fs');
 const path = require('path');
+const logger = require('./logger').getLogger('configManager');
 
 const DEVSPACE_DIR = path.join(process.env.USERPROFILE || process.env.HOME, '.devspace');
 const CONFIG_PATH = path.join(DEVSPACE_DIR, 'config.json');
@@ -23,7 +24,7 @@ function read() {
     const content = fs.readFileSync(CONFIG_PATH, 'utf8');
     return JSON.parse(content);
   } catch (err) {
-    console.error('[configManager] Failed to read config.json:', err.message);
+    logger.error('Failed to read config.json:', err.message);
     return { allowedRoots: [], publicBaseUrl: '' };
   }
 }
@@ -49,7 +50,7 @@ function backup() {
     fs.unlinkSync(backupFiles.shift());
   }
 
-  console.log(`[configManager] Backup created: ${backupPath}`);
+  logger.info(`Backup created: ${backupPath}`);
   return backupPath;
 }
 
@@ -73,12 +74,12 @@ function write(partial) {
       throw new Error('Config verification failed: written data does not match');
     }
   } catch (err) {
-    console.error('[configManager] Write verification failed, rolling back:', err.message);
+    logger.error('Write verification failed, rolling back:', err.message);
     rollback();
     throw err;
   }
 
-  console.log('[configManager] Config written successfully');
+  logger.info('Config written successfully');
 }
 
 /**
@@ -94,19 +95,19 @@ function rollback(backupPath) {
       .filter(f => f.startsWith('config.json.bak.'))
       .sort();
     if (backupFiles.length === 0) {
-      console.warn('[configManager] No backup found for rollback');
+      logger.warn('No backup found for rollback');
       return;
     }
     sourcePath = path.join(DEVSPACE_DIR, backupFiles[backupFiles.length - 1]);
   }
 
   if (!fs.existsSync(sourcePath)) {
-    console.error('[configManager] Backup file not found:', sourcePath);
+    logger.error('Backup file not found:', sourcePath);
     return;
   }
 
   fs.copyFileSync(sourcePath, CONFIG_PATH);
-  console.log(`[configManager] Config rolled back from: ${sourcePath}`);
+  logger.info(`Config rolled back from: ${sourcePath}`);
 }
 
 function normalizeRoots(roots) {

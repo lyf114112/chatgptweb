@@ -1,0 +1,172 @@
+diff --git a/node_modules/@waishnav/devspace/dist/pi-tools.js b/node_modules/@waishnav/devspace/dist/pi-tools.js
+index d3fbcfa..4092e0a 100644
+--- a/node_modules/@waishnav/devspace/dist/pi-tools.js
++++ b/node_modules/@waishnav/devspace/dist/pi-tools.js
+@@ -72,6 +72,42 @@ export async function listDirectoryTool(input, context) {
+     return runTool((params) => tool.execute("list_directory", params), input, context);
+ }
+ export async function runShellTool(input, context) {
++    // DevSpace Console preflight: 在真正执行 shell 前询问控制台策略
++    const { DEVSPACE_CONSOLE_POLICY_URL, DEVSPACE_CONSOLE_POLICY_TOKEN } = process.env;
++    if (DEVSPACE_CONSOLE_POLICY_URL && DEVSPACE_CONSOLE_POLICY_TOKEN) {
++        try {
++            const response = await fetch(DEVSPACE_CONSOLE_POLICY_URL, {
++                method: 'POST',
++                headers: { 'Content-Type': 'application/json' },
++                body: JSON.stringify({
++                    token: DEVSPACE_CONSOLE_POLICY_TOKEN,
++                    command: input.command,
++                    cwd: context.cwd,
++                    root: context.root,
++                    timeout: input.timeout,
++                }),
++            });
++            // fail-closed: 只有 HTTP 200 + ok:true + decision:'allow' 才放行
++            if (!response.ok) {
++                throw new Error(`[DevSpace Console] Preflight HTTP ${response.status}`);
++            }
++            const result = await response.json();
++            if (!result || result.ok !== true || result.decision !== 'allow') {
++                throw new Error(
++                    `[DevSpace Console] Shell command blocked by policy: ${
++                        result && (result.reason || result.error) || 'No allow decision'
++                    }`
++                );
++            }
++        } catch (err) {
++            // 如果预飞检网络错误或超时，保守拒绝执行
++            if (err.message && err.message.includes('blocked by policy')) {
++                throw err;
++            }
++            console.error(`[DevSpace Console] Preflight check failed, blocking shell by default: ${err.message}`);
++            throw new Error(`[DevSpace Console] Preflight check error, shell blocked for safety: ${err.message}`);
++        }
++    }
+     const tool = createBashTool(context.cwd);
+     const timeout = input.timeout === undefined ? 30 : Math.min(input.timeout, 300);
+     return runTool((params) => tool.execute("run_shell", params), {
+diff --git a/node_modules/@waishnav/devspace/dist/server.js b/node_modules/@waishnav/devspace/dist/server.js
+index 5309785..c17b413 100644
+--- a/node_modules/@waishnav/devspace/dist/server.js
++++ b/node_modules/@waishnav/devspace/dist/server.js
+@@ -96,7 +96,7 @@ function serverInstructions(config, toolNames) {
+     const showChanges = config.widgets === "changes"
+         ? " After creating, editing, or overwriting files, call show_changes once after the related file changes are complete so the user can see the aggregate diff."
+         : "";
+-    return `Use DevSpace as a local coding workspace. Call ${toolNames.openWorkspace} once per project folder or worktree to obtain a workspaceId. Reuse that same workspaceId for all later file, search, edit, write, show-changes, and shell tools in that folder; do not call ${toolNames.openWorkspace} again unless switching folders/worktrees, changing checkout/worktree mode, the workspaceId is rejected as unknown, or the user explicitly asks to reopen. ${agentsMd}${skills}${inspection}Prefer ${toolNames.edit} for targeted modifications, ${toolNames.write} only for new files or complete rewrites, and ${toolNames.shell} for tests, builds, git inspection, package scripts, and commands that are better executed by the shell. Do not create or modify files with ${toolNames.shell}; avoid shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or any command whose purpose is to write project files.${showChanges}`;
++    return `Use DevSpace as a local coding workspace. Call ${toolNames.openWorkspace} once per project folder or worktree to obtain a workspaceId. Reuse that same workspaceId for all later file, search, edit, write, show-changes, and shell tools in that folder; do not call ${toolNames.openWorkspace} again unless switching folders/worktrees, changing checkout/worktree mode, the workspaceId is rejected as unknown, or the user explicitly asks to reopen. ${agentsMd}${skills}${inspection}Prefer ${toolNames.edit} for targeted file modifications, ${toolNames.write} only for new files or complete file rewrites, and ${toolNames.shell} for tests, builds, git inspection, package scripts, directory-level operations such as mkdir/mv/rename/rmdir, and commands that are better executed by the shell. Do not use ${toolNames.shell} to write or rewrite file contents; avoid shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or generated scripts to write project files.${showChanges}`;
+ }
+ function resultOutputSchema(extra = {}) {
+     return {
+@@ -905,15 +905,15 @@ function createMcpServer(config, workspaces, reviewCheckpoints) {
+     registerAppTool(server, toolNames.shell, {
+         title: config.toolNaming === "short" ? "Bash" : "Run shell",
+         description: config.minimalTools
+-            ? `Run a shell command inside an open workspace. Use only for tests, builds, git inspection, package scripts, search, file discovery, and directory inspection. In minimal tool mode, ${toolNames.grep}, ${toolNames.glob}, and ${toolNames.ls} are disabled; use command-line tools such as grep, rg, find, ls, and tree for those read-only inspection actions. Do not use ${toolNames.shell} to create or modify files. Do not use shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or generated scripts to write project files; use ${toolNames.edit} for targeted changes and ${toolNames.write} for new files or full rewrites. Prefer ${toolNames.read} for direct file reads. Call open_workspace first and pass workspaceId. This is powerful local execution and should only be exposed behind strong authentication.`
+-            : `Run a shell command inside an open workspace. Use only for tests, builds, git inspection, package scripts, and commands that are better executed by the shell. Do not use ${toolNames.shell} to create or modify files. Do not use shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or generated scripts to write project files; use ${toolNames.edit} for targeted changes and ${toolNames.write} for new files or full rewrites. Prefer ${toolNames.read}, ${toolNames.grep}, ${toolNames.glob}, and ${toolNames.ls} for file inspection. Call open_workspace first and pass workspaceId. This is powerful local execution and should only be exposed behind strong authentication.`,
++            ? `Run a shell command inside an open workspace. Use for tests, builds, git inspection, package scripts, search, file discovery, directory inspection, and directory-level operations such as mkdir, mv, rename, and rmdir when the user asks to reorganize folders. In minimal tool mode, ${toolNames.grep}, ${toolNames.glob}, and ${toolNames.ls} are disabled; use command-line tools such as grep, rg, find, ls, and tree for those read-only inspection actions. Do not use ${toolNames.shell} to write or rewrite file contents. Do not use shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or generated scripts to write project files; use ${toolNames.edit} for targeted file changes and ${toolNames.write} for new files or full rewrites. Call open_workspace first and pass workspaceId. This is powerful local execution and should only be exposed behind strong authentication.`
++            : `Run a shell command inside an open workspace. Use for tests, builds, git inspection, package scripts, directory-level operations such as mkdir, mv, rename, and rmdir when the user asks to reorganize folders, and commands that are better executed by the shell. Do not use ${toolNames.shell} to write or rewrite file contents. Do not use shell redirection, heredocs, tee, sed -i, perl -i, node/python/ruby scripts, or generated scripts to write project files; use ${toolNames.edit} for targeted file changes and ${toolNames.write} for new files or full rewrites. Prefer ${toolNames.read}, ${toolNames.grep}, ${toolNames.glob}, and ${toolNames.ls} for file inspection. Call open_workspace first and pass workspaceId. This is powerful local execution and should only be exposed behind strong authentication.`,
+         inputSchema: {
+             workspaceId: z
+                 .string()
+                 .describe("Workspace identifier returned by open_workspace."),
+             command: z
+                 .string()
+-                .describe(`Shell command to run. Must not create or modify project files; use ${toolNames.edit} or ${toolNames.write} for file changes.`),
++                .describe(`Shell command to run. Directory-level operations such as mkdir, mv, rename, and rmdir are allowed when authorized. Do not use shell to write or rewrite file contents; use ${toolNames.edit} or ${toolNames.write} for file content changes.`),
+             workingDirectory: z
+                 .string()
+                 .optional()
+diff --git a/node_modules/@waishnav/devspace/dist/workspaces.js b/node_modules/@waishnav/devspace/dist/workspaces.js
+index 1234567..abcdefg 100644
+--- a/node_modules/@waishnav/devspace/dist/workspaces.js
++++ b/node_modules/@waishnav/devspace/dist/workspaces.js
+@@ -90,7 +90,7 @@ export class WorkspaceRegistry {
+     async openCheckoutWorkspace(path) {
+         const root = assertAllowedPath(path, this.config.allowedRoots);
+-        await mkdir(root, { recursive: true });
++        await mkdir(root, { recursive: true }).catch(err => { if (err.code !== 'EPERM') throw err; });
+         const rootStats = await stat(root);
+         if (!rootStats.isDirectory()) {
+             throw new Error(`Workspace root must be a directory: ${path}`);
+diff --git a/node_modules/@waishnav/devspace/dist/db/client.js b/node_modules/@waishnav/devspace/dist/db/client.js
+index 1234567..abcdefg 100644
+--- a/node_modules/@waishnav/devspace/dist/db/client.js
++++ b/node_modules/@waishnav/devspace/dist/db/client.js
+@@ -9,8 +9,8 @@ export function openDatabase(stateDir) {
+     mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+-    chmodSync(stateDir, 0o700);
++    try { chmodSync(stateDir, 0o700); } catch {}
+     const path = databasePath(stateDir);
+     const sqlite = new Database(path);
+-    chmodSync(path, 0o600);
++    try { chmodSync(path, 0o600); } catch {}
+     sqlite.pragma("journal_mode = WAL");
+diff --git a/node_modules/@waishnav/devspace/dist/git-worktrees.js b/node_modules/@waishnav/devspace/dist/git-worktrees.js
+index 1234567..abcdefg 100644
+--- a/node_modules/@waishnav/devspace/dist/git-worktrees.js
++++ b/node_modules/@waishnav/devspace/dist/git-worktrees.js
+@@ -34,7 +34,7 @@ export async function createManagedWorktree(input) {
+-    await mkdir(input.config.worktreeRoot, { recursive: true });
++    await mkdir(input.config.worktreeRoot, { recursive: true }).catch(err => { if (err.code !== 'EPERM') throw err; });
+     assertAllowedPath(worktreePath, [input.config.worktreeRoot]);
+@@ -71,7 +71,7 @@ async function assertGitRootAllowed(gitRoot, allowedRoots) {
+     catch {
+-        const canonicalGitRoot = await realpath(gitRoot);
++        const canonicalGitRoot = await realpath(gitRoot).catch(() => gitRoot);
+         for (const allowedRoot of allowedRoots) {
+diff --git a/node_modules/@waishnav/devspace/dist/pi-tools.js b/node_modules/@waishnav/devspace/dist/pi-tools.js
+index 4092e0a..b3c1d2e 100644
+--- a/node_modules/@waishnav/devspace/dist/pi-tools.js
++++ b/node_modules/@waishnav/devspace/dist/pi-tools.js
+@@ -39,10 +39,35 @@ export async function writeFileTool(input, context) {
++async function preflightFileOp(opName, filePath, context) {
++    const { DEVSPACE_CONSOLE_POLICY_URL, DEVSPACE_CONSOLE_POLICY_TOKEN } = process.env;
++    if (!DEVSPACE_CONSOLE_POLICY_URL || !DEVSPACE_CONSOLE_POLICY_TOKEN) return;
++    try {
++        const response = await fetch(DEVSPACE_CONSOLE_POLICY_URL, {
++            method: 'POST',
++            headers: { 'Content-Type': 'application/json' },
++            body: JSON.stringify({ token: DEVSPACE_CONSOLE_POLICY_TOKEN, command: `${opName} ${filePath}`, cwd: context.cwd, root: context.root }),
++        });
++        if (!response.ok) throw new Error(`[DevSpace Console] Preflight HTTP ${response.status}`);
++        const result = await response.json();
++        if (!result || result.ok !== true || result.decision !== 'allow') {
++            throw new Error(`[DevSpace Console] File operation blocked by policy: ${result && (result.reason || result.error) || 'No allow decision'}`);
++        }
++    } catch (err) {
++        if (err.message && err.message.includes('blocked by policy')) throw err;
++        console.error(`[DevSpace Console] Preflight failed, blocking ${opName} by default: ${err.message}`);
++        throw new Error(`[DevSpace Console] Preflight check error, ${opName} blocked for safety: ${err.message}`);
++    }
++}
+ export async function writeFileTool(input, context) {
+     const path = resolveAllowedPath(input.path, context.cwd, [context.root]);
++    await preflightFileOp('write_file', path, context);
+     const tool = createWriteTool(context.cwd);
+ export async function editFileTool(input, context) {
+     const path = resolveAllowedPath(input.path, context.cwd, [context.root]);
++    await preflightFileOp('edit_file', path, context);
+     const tool = createEditTool(context.cwd);
+diff --git a/node_modules/@waishnav/devspace/dist/server.js b/node_modules/@waishnav/devspace/dist/server.js
+index c17b413..d4e2f1a 100644
+--- a/node_modules/@waishnav/devspace/dist/server.js
++++ b/node_modules/@waishnav/devspace/dist/server.js
+@@ -368,6 +368,18 @@ function createMcpServer(config, workspaces, reviewCheckpoints) {
+     }, async ({ path, mode, baseRef }) => {
+         const startedAt = performance.now();
++        if (mode === 'worktree') {
++            const { DEVSPACE_CONSOLE_POLICY_URL, DEVSPACE_CONSOLE_POLICY_TOKEN } = process.env;
++            if (DEVSPACE_CONSOLE_POLICY_URL && DEVSPACE_CONSOLE_POLICY_TOKEN) {
++                const _resp = await fetch(DEVSPACE_CONSOLE_POLICY_URL, {
++                    method: 'POST',
++                    headers: { 'Content-Type': 'application/json' },
++                    body: JSON.stringify({ token: DEVSPACE_CONSOLE_POLICY_TOKEN, command: `open_workspace worktree ${path}`, cwd: path }),
++                });
++                const _result = _resp.ok ? await _resp.json() : null;
++                if (!_result || _result.ok !== true || _result.decision !== 'allow') {
++                    throw new Error(`[DevSpace Console] open_workspace worktree blocked by policy: ${_result && _result.reason || 'No allow decision'}`);
++                }
++            }
++        }
+         const { workspace, agentsFiles, availableAgentsFiles } = await workspaces.openWorkspace({ path, mode, baseRef });

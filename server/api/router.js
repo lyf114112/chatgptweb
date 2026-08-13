@@ -13,6 +13,12 @@ const projectInspector = require('../modules/projectInspector');
 const healthChecker = require('../modules/healthChecker');
 const resourceMonitor = require('../modules/resourceMonitor');
 const tunnelParser = require('../modules/tunnelParser');
+const getLogger = require('../modules/logger').getLogger;
+const projectLogger = getLogger('project');
+const launchLogger = getLogger('launchService');
+
+const shellPolicy = require('../modules/shellPolicy');
+const shellApprovalService = require('../services/shellApprovalService');
 
 const sseClients = new Set();
 
@@ -58,7 +64,7 @@ launchService.onProgress((progress) => {
 // 隧道地址变化广播
 tunnelParser.onUrlChange((newUrl, oldUrl) => {
   broadcastSSE('tunnel-url', { newUrl, oldUrl });
-  configManager.backup();
+  // publicBaseUrl 由 updatePublicBaseUrl -> write() 内部自动备份，无需额外显式 backup
   configManager.updatePublicBaseUrl(newUrl);
   const mcpUrl = authManager.getMcpUrl(newUrl);
   statusService.setUrlUpdateNeeded(mcpUrl, newUrl);
@@ -72,6 +78,23 @@ healthChecker.onHealthChange((result) => {
 // 资源变化广播
 resourceMonitor.onResourceUpdate((info) => {
   broadcastSSE('resource', info);
+});
+
+// Shell 审批事件广播
+shellApprovalService.onNewApproval((data) => {
+  broadcastSSE('shell-approval', { type: 'new', ...data });
+});
+shellApprovalService.onApprovalResolved((data) => {
+  broadcastSSE('shell-approval', { type: 'resolved', ...data });
+});
+shellApprovalService.onStateChange((state) => {
+  broadcastSSE('shell-policy-state', {
+    approvalMode: state.approvalMode,
+    approvalModeLabel: state.approvalModeLabel,
+    writeSessionEnabled: state.writeSessionEnabled,
+    sessionStartTime: state.sessionStartTime,
+    pendingCount: state.pendingCount,
+  });
 });
 
 // ==========================================
@@ -168,7 +191,7 @@ function addAuthorizedRoot(req, res) {
     configManager.write({ allowedRoots: nextConfig.allowedRoots });
   }
 
-  console.log(`[project] 授权项目已${alreadyExists ? '存在' : '添加'}: ${String(dir).trim()}`);
+  projectLogger.info(`授权项目已${alreadyExists ? '存在' : '添加'}: ${String(dir).trim()}`);
   statusService.setAuthorizedRoots(nextConfig.allowedRoots);
   res.json(buildRootsResponse({ inspection, alreadyExists }));
 }
@@ -180,7 +203,7 @@ router.post('/api/launch', async (req, res) => {
   }
   try {
     launchService.startup().catch((err) => {
-      console.error('[launchService] Startup failed:', err.message);
+      launchLogger.error('Startup failed:', err.message);
     });
     res.json({ ok: true, message: '启动流程已触发' });
   } catch (err) {
@@ -241,13 +264,13 @@ router.post('/api/project/pick-root', async (req, res) => {
   try {
     const dir = await pickDirectory();
     if (!dir) {
-      console.log('[project] 用户取消了授权项目选择');
+      projectLogger.info('用户取消了授权项目选择');
       return res.json(buildRootsResponse({ cancelled: true }));
     }
     req.body = { ...req.body, dir };
     addAuthorizedRoot(req, res);
   } catch (err) {
-    console.error('[project] 打开文件夹选择器失败:', err.message);
+    projectLogger.error('打开文件夹选择器失败:', err.message);
     res.status(500).json({ error: '无法打开系统文件夹选择器', detail: err.message });
   }
 });
@@ -309,6 +332,176 @@ router.get('/api/health', async (req, res) => {
 router.get('/api/resource', async (req, res) => {
   const info = await resourceMonitor.snapshot();
   res.json(info);
+});
+
+// ==========================================
+// Shell 策略
+// ==========================================
+
+// 获取当前 shell 策略状态
+router.get('/api/shell-policy', (req, res) => {
+  const policyState = shellApprovalService.getPublicState();
+  res.json({
+    ok: true,
+    approvalMode: policyState.approvalMode,
+    approvalModeLabel: policyState.approvalModeLabel,
+    writeSessionEnabled: policyState.writeSessionEnabled,
+    sessionStartTime: policyState.sessionStartTime,
+    pendingCount: policyState.pendingCount,
+    modes: [
+      {
+        id: shellPolicy.APPROVAL_MODES.REQUIRE_APPROVAL,
+        label: '要求核准',
+        description: '只读命令自动放行，其他命令逐次确认',
+      },
+      {
+        id: shellPolicy.APPROVAL_MODES.AGENT_APPROVED,
+        label: '代我核准',
+        description: '低风险写入自动放行，高风险和未知命令逐次确认',
+      },
+      {
+        id: shellPolicy.APPROVAL_MODES.FULL_ACCESS,
+        label: '完整存取权',
+        description: '授权根内命令默认放行，敏感路径和越界仍阻止',
+      },
+    ],
+    defaultDecision: describeShellPolicyMode(policyState.approvalMode),
+  });
+});
+
+function describeShellPolicyMode(mode) {
+  switch (mode) {
+    case shellPolicy.APPROVAL_MODES.REQUIRE_APPROVAL:
+      return '只读命令自动放行，其他命令逐次确认';
+    case shellPolicy.APPROVAL_MODES.AGENT_APPROVED:
+      return '低风险写入自动放行，高风险和未知命令逐次确认';
+    case shellPolicy.APPROVAL_MODES.FULL_ACCESS:
+      return '授权根内命令默认放行，敏感路径和越界仍阻止';
+    default:
+      return '只读命令自动放行，其他命令逐次确认';
+  }
+}
+
+// 设置 shell 审批模式
+router.post('/api/shell-policy/mode', (req, res) => {
+  const { mode } = req.body;
+  const validModes = Object.values(shellPolicy.APPROVAL_MODES);
+  if (!validModes.includes(mode)) {
+    return res.status(400).json({ ok: false, error: 'mode 必须是 require-approval、agent-approved 或 full-access' });
+  }
+  const state = shellApprovalService.setApprovalMode(mode);
+  res.json({
+    ok: true,
+    approvalMode: state.approvalMode,
+    approvalModeLabel: state.approvalModeLabel,
+    writeSessionEnabled: state.writeSessionEnabled,
+    sessionStartTime: state.sessionStartTime,
+    pendingCount: state.pendingCount,
+    defaultDecision: describeShellPolicyMode(state.approvalMode),
+  });
+});
+
+// 开启/关闭本会话写入授权
+router.post('/api/shell-policy/session', (req, res) => {
+  const { enabled } = req.body;
+  if (typeof enabled !== 'boolean') {
+    return res.status(400).json({ ok: false, error: '缺少 enabled（布尔）参数' });
+  }
+  const state = shellApprovalService.setWriteSession(enabled);
+  res.json({
+    ok: true,
+    approvalMode: state.approvalMode,
+    approvalModeLabel: state.approvalModeLabel,
+    writeSessionEnabled: state.writeSessionEnabled,
+    sessionStartTime: state.sessionStartTime,
+    pendingCount: state.pendingCount,
+    defaultDecision: describeShellPolicyMode(state.approvalMode),
+  });
+});
+
+// 获取当前待审批命令，供独立审批小窗首次打开时同步状态
+router.get('/api/shell-policy/approvals/pending', (req, res) => {
+  res.json({
+    ok: true,
+    pendingApprovals: shellApprovalService.getPendingApprovals(),
+  });
+});
+
+// DevSpace preflight: 询问命令是否可执行（由 DevSpace 补丁调用）
+router.post('/api/shell-policy/preflight', async (req, res) => {
+  const { token, command, cwd } = req.body;
+  if (!token || !shellApprovalService.validateToken(token)) {
+    return res.status(403).json({ ok: false, error: '无效的 token' });
+  }
+  if (!command) {
+    return res.status(400).json({ ok: false, error: '缺少 command 参数' });
+  }
+
+  const config = configManager.read();
+  const allowedRoots = configManager.normalizeRoots(config.allowedRoots);
+  const classification = shellPolicy.classifyShellCommand(command, cwd || '', allowedRoots);
+  const policyState = shellApprovalService.getPublicState();
+  const decision = shellPolicy.buildShellDecision(classification, policyState);
+
+  // 统一审计日志
+  const logCommon = {
+    command, cwd: cwd || '', risk: classification.risk, category: classification.category,
+    blocked: classification.blocked,
+  };
+
+  switch (decision.decision) {
+    case 'allow':
+      shellApprovalService.logPreflightDecision('auto-allow', { ...logCommon, decision: 'allow' });
+      return res.json({ ok: true, decision: 'allow', approvalId: null });
+    case 'deny':
+      shellApprovalService.logPreflightDecision('auto-deny', { ...logCommon, decision: 'deny', reason: decision.reason });
+      return res.json({ ok: true, decision: 'deny', reason: decision.reason, approvalId: null });
+    case 'approval': {
+      const preflight = shellApprovalService.createPreflight(command, classification, {
+        cwd: cwd || '',
+        risk: classification.risk,
+        category: classification.category,
+        affectedPaths: classification.affectedPaths,
+      });
+      if (!preflight.approvalId) {
+        shellApprovalService.logPreflightDecision('auto-deny', { ...logCommon, decision: 'deny', reason: preflight.reason || '无法创建审批请求' });
+        return res.json({ ok: true, decision: 'deny', reason: preflight.reason || '无法创建审批请求' });
+      }
+      shellApprovalService.logPreflightDecision('approval-created', { ...logCommon, decision: 'pending', approvalId: preflight.approvalId });
+      // 等待审批结果（挂起直到用户允许/拒绝/超时）
+      try {
+        const result = await shellApprovalService.waitForApproval(preflight.approvalId);
+        return res.json({
+          ok: true,
+          decision: result.decision,
+          reason: result.reason,
+          approvalId: result.approvalId,
+        });
+      } catch (err) {
+        shellApprovalService.logPreflightDecision('auto-deny', { ...logCommon, decision: 'deny', reason: '审批异常: ' + err.message });
+        return res.json({ ok: true, decision: 'deny', reason: '审批异常: ' + err.message });
+      }
+    }
+    default:
+      shellApprovalService.logPreflightDecision('auto-deny', { ...logCommon, decision: 'deny', reason: '无法确定策略决策' });
+      return res.json({ ok: true, decision: 'deny', reason: '无法确定策略决策' });
+  }
+});
+
+// 允许/拒绝某个待审批命令
+router.post('/api/shell-policy/approvals/:id', async (req, res) => {
+  const { id } = req.params;
+  const { action, reason } = req.body; // action: 'approve' | 'reject'
+
+  if (action !== 'approve' && action !== 'reject') {
+    return res.status(400).json({ ok: false, error: 'action 必须是 approve 或 reject' });
+  }
+
+  const result = action === 'approve'
+    ? await shellApprovalService.approveApproval(id)
+    : await shellApprovalService.rejectApproval(id, reason || '用户拒绝');
+
+  res.json(result);
 });
 
 // 完全退出控制台（停止所有服务 + 关闭 Node.js 进程）

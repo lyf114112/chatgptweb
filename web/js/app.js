@@ -1,5 +1,5 @@
 // web/js/app.js
-import { fetchStatus, launch, stop, fetchEnvCheck, fetchAuthorizedRoots, addAuthorizedRoot, pickAuthorizedRoot, applyAuthorizedRoots, removeAuthorizedRoot, fetchMcpUrl, fetchPassword, fetchResource, connectSSE, quitServer } from './api.js';
+import { fetchStatus, launch, stop, fetchEnvCheck, fetchAuthorizedRoots, addAuthorizedRoot, pickAuthorizedRoot, applyAuthorizedRoots, removeAuthorizedRoot, fetchMcpUrl, fetchPassword, fetchResource, connectSSE, quitServer, fetchShellPolicy, setShellPolicyMode, approveShellCommand } from './api.js';
 
 // ==========================================
 // 状态
@@ -13,6 +13,13 @@ let appState = {
   passwordVisible: false,
   password: null,
 };
+
+// 审批浮层相关
+let overlayVisible = false;
+const pendingApprovals = new Map();
+const countdownTimers = new Map();
+const approvingIds = new Set();
+const historyItems = [];
 
 // ==========================================
 // 初始化
@@ -39,6 +46,13 @@ async function init() {
     const resource = await fetchResource();
     updateResourceUI(resource);
   } catch {}
+
+  try {
+    const policy = await fetchShellPolicy();
+    updateShellPolicyUI(policy);
+  } catch {}
+
+  initApprovalOverlay();
 }
 
 // ==========================================
@@ -57,6 +71,12 @@ function handleSSEEvent(type, data) {
       break;
     case 'resource':
       updateResourceUI(data);
+      break;
+    case 'shell-approval':
+      handleShellApprovalEvent(data);
+      break;
+    case 'shell-policy-state':
+      updateShellPolicyUI(data);
       break;
   }
 }
@@ -227,6 +247,437 @@ function renderEnvCheck(envResult) {
   }
   list.innerHTML = html;
 }
+
+// ==========================================
+// Shell 策略 UI
+// ==========================================
+const SHELL_APPROVAL_MODES = {
+  REQUIRE_APPROVAL: 'require-approval',
+  AGENT_APPROVED: 'agent-approved',
+  FULL_ACCESS: 'full-access',
+};
+
+const SHELL_MODE_META = {
+  [SHELL_APPROVAL_MODES.REQUIRE_APPROVAL]: {
+    label: '要求核准',
+    badgeClass: 'policy-badge policy-badge-review',
+    status: '只读命令自动放行；目录创建、移动、删除、脚本等非只读命令会弹出核准请求',
+  },
+  [SHELL_APPROVAL_MODES.AGENT_APPROVED]: {
+    label: '代我核准',
+    badgeClass: 'policy-badge policy-badge-agent',
+    status: '低风险写入自动放行；移动、删除、脚本、未知命令仍逐次确认',
+  },
+  [SHELL_APPROVAL_MODES.FULL_ACCESS]: {
+    label: '完整存取权',
+    badgeClass: 'policy-badge policy-badge-full',
+    status: '授权根目录内命令默认放行；敏感路径和越界访问仍会被阻止',
+  },
+};
+
+function updateShellPolicyUI(policy) {
+  const card = document.getElementById('shell-policy-card');
+  const badge = document.getElementById('shell-policy-badge');
+  const statusText = document.getElementById('shell-policy-status');
+
+  if (!card) return;
+
+  const mode = policy.approvalMode || (policy.writeSessionEnabled ? SHELL_APPROVAL_MODES.AGENT_APPROVED : SHELL_APPROVAL_MODES.REQUIRE_APPROVAL);
+  const meta = SHELL_MODE_META[mode] || SHELL_MODE_META[SHELL_APPROVAL_MODES.REQUIRE_APPROVAL];
+  if (badge) {
+    badge.textContent = meta.label;
+    badge.className = meta.badgeClass;
+  }
+  if (statusText) statusText.textContent = policy.defaultDecision || meta.status;
+
+  document.querySelectorAll('[data-shell-mode]').forEach((button) => {
+    const active = button.dataset.shellMode === mode;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+}
+
+function handleShellApprovalEvent(data) {
+  if (data.type === 'new') {
+    addPendingApproval(data);
+    if (!overlayVisible) {
+      openApprovalOverlay({ silent: false });
+    }
+    playAlertSound();
+    notifyApprovalIfNeeded(data);
+  } else if (data.type === 'resolved') {
+    resolvePendingApproval(data);
+  }
+}
+
+// ==========================================
+// 审批浮层管理
+// ==========================================
+function initApprovalOverlay() {
+  // 请求通知权限
+  if ('Notification' in window && Notification.permission === 'default') {
+    try {
+      Notification.requestPermission().catch(() => {});
+    } catch {}
+  }
+}
+
+window.openApprovalOverlay = function (options = {}) {
+  const { silent = false } = options;
+  const overlay = document.getElementById('approval-overlay');
+  if (!overlay) return;
+
+  overlayVisible = true;
+  overlay.style.display = 'flex';
+  renderApprovals();
+  renderHistory();
+
+  if (!silent) {
+    playAlertSound();
+  }
+};
+
+window.closeApprovalOverlay = function () {
+  const overlay = document.getElementById('approval-overlay');
+  if (!overlay) return;
+
+  overlayVisible = false;
+  overlay.style.display = 'none';
+};
+
+function addPendingApproval(data, options = {}) {
+  const id = data.approvalId || data.id;
+  if (!id) return;
+
+  clearApprovalTimer(id);
+  const timeoutMs = data.timeoutMs || 120000;
+  const createdAt = data.createdAt || Date.now();
+  const entry = {
+    ...data,
+    approvalId: id,
+    timeoutMs,
+    createdAt,
+    remainingMs: Math.max(0, timeoutMs - (Date.now() - createdAt)),
+  };
+
+  pendingApprovals.set(id, entry);
+  countdownTimers.set(id, setInterval(() => {
+    const current = pendingApprovals.get(id);
+    if (!current) return;
+
+    current.remainingMs = Math.max(0, current.timeoutMs - (Date.now() - current.createdAt));
+    updateApprovalCountdown(id, current.remainingMs);
+    if (current.remainingMs <= 0) {
+      clearApprovalTimer(id);
+      pendingApprovals.delete(id);
+      addHistoryItem({ ...current, status: 'timeout', decision: 'deny' });
+      renderApprovals();
+
+      // 超时后如果没有待审批项了，自动关闭浮层
+      if (pendingApprovals.size === 0 && overlayVisible) {
+        setTimeout(() => {
+          if (pendingApprovals.size === 0) {
+            closeApprovalOverlay();
+          }
+        }, 1500);
+      }
+    }
+  }, 1000));
+
+  renderApprovals();
+}
+
+function resolvePendingApproval(data) {
+  const id = data.approvalId || data.id;
+  if (!id) return;
+
+  const entry = pendingApprovals.get(id) || data;
+  clearApprovalTimer(id);
+  pendingApprovals.delete(id);
+  addHistoryItem({ ...entry, ...data });
+  renderApprovals();
+
+  // 如果没有待审批项了，自动关闭浮层
+  if (pendingApprovals.size === 0 && overlayVisible) {
+    setTimeout(() => {
+      if (pendingApprovals.size === 0) {
+        closeApprovalOverlay();
+      }
+    }, 1500); // 延迟1.5秒后关闭，让用户看到结果
+  }
+
+  if (data.status !== 'timeout') {
+    playTone(data.decision === 'allow' ? 660 : 330, 0.1);
+  }
+}
+
+function clearApprovalTimer(id) {
+  const timer = countdownTimers.get(id);
+  if (timer) clearInterval(timer);
+  countdownTimers.delete(id);
+}
+
+function renderApprovals() {
+  const list = document.getElementById('overlay-approval-list');
+  const empty = document.getElementById('overlay-approval-empty');
+  if (!list || !empty) return;
+
+  list.innerHTML = '';
+  const approvals = Array.from(pendingApprovals.values())
+    .sort((a, b) => a.createdAt - b.createdAt);
+
+  empty.style.display = approvals.length ? 'none' : 'grid';
+
+  for (const approval of approvals) {
+    list.appendChild(createApprovalCard(approval));
+  }
+}
+
+function createApprovalCard(req) {
+  const id = req.approvalId;
+  const card = document.createElement('article');
+  card.className = 'approval-item approval-popup-card';
+  card.dataset.approvalId = id;
+
+  const header = document.createElement('div');
+  header.className = 'approval-header';
+
+  const risk = document.createElement('span');
+  risk.className = `approval-risk ${req.risk === 'destructive' ? 'risk-destructive' : `risk-${req.risk || 'unknown'}`}`;
+  risk.textContent = req.risk || 'unknown';
+
+  const category = document.createElement('span');
+  category.className = 'approval-category';
+  category.textContent = req.category || 'unknown';
+
+  header.append(risk, category);
+
+  const commandWrap = document.createElement('div');
+  commandWrap.className = 'approval-command';
+  const code = document.createElement('code');
+  const command = req.command || '';
+  code.textContent = command.length > 160 ? command.slice(0, 157) + '...' : command;
+  commandWrap.appendChild(code);
+
+  const cwd = document.createElement('div');
+  cwd.className = 'approval-meta';
+  cwd.textContent = `CWD: ${req.cwd || '?'}`;
+
+  card.append(header, commandWrap, cwd);
+
+  if (Array.isArray(req.affectedPaths) && req.affectedPaths.length) {
+    const paths = document.createElement('div');
+    paths.className = 'approval-paths';
+    for (const affectedPath of req.affectedPaths) {
+      const item = document.createElement('span');
+      item.className = `approval-path ${affectedPath.exists ? 'path-exists' : 'path-new'}`;
+      item.textContent = `${affectedPath.path}${affectedPath.exists ? ' (存在)' : ''}`;
+      paths.appendChild(item);
+    }
+    card.appendChild(paths);
+  }
+
+  const remainingSec = Math.ceil((req.remainingMs || 0) / 1000);
+  const countdown = document.createElement('div');
+  countdown.className = 'approval-countdown' + (remainingSec <= 15 ? ' urgent' : '');
+  countdown.id = `approval-countdown-${id}`;
+  countdown.textContent = `⏱ 剩余 ${remainingSec} 秒`;
+
+  const actions = document.createElement('div');
+  actions.className = 'approval-actions';
+
+  const approveButton = document.createElement('button');
+  approveButton.className = 'btn btn-sm btn-approve';
+  approveButton.type = 'button';
+  approveButton.textContent = '允许一次';
+  approveButton.addEventListener('click', () => handleApprovalAction(id, 'approve'));
+
+  const rejectButton = document.createElement('button');
+  rejectButton.className = 'btn btn-sm btn-reject';
+  rejectButton.type = 'button';
+  rejectButton.textContent = '拒绝';
+  rejectButton.addEventListener('click', () => handleApprovalAction(id, 'reject'));
+
+  actions.append(approveButton, rejectButton);
+  card.append(countdown, actions);
+  return card;
+}
+
+function updateApprovalCountdown(approvalId, remainingMs) {
+  const el = document.getElementById(`approval-countdown-${approvalId}`);
+  if (!el) return;
+
+  const sec = Math.ceil(remainingMs / 1000);
+  el.textContent = `⏱ 剩余 ${sec} 秒`;
+  el.className = 'approval-countdown' + (sec <= 15 ? ' urgent' : '');
+}
+
+async function handleApprovalAction(approvalId, action) {
+  if (approvingIds.has(approvalId)) return;
+  approvingIds.add(approvalId);
+  setApprovalButtonsDisabled(approvalId, true);
+
+  try {
+    const result = await approveShellCommand(
+      approvalId,
+      action,
+      action === 'reject' ? '用户拒绝' : undefined
+    );
+    if (!result.ok) {
+      showToast(result.error || '操作失败');
+      setApprovalButtonsDisabled(approvalId, false);
+    }
+  } catch (err) {
+    showToast(err.message || '操作失败');
+    setApprovalButtonsDisabled(approvalId, false);
+  } finally {
+    approvingIds.delete(approvalId);
+  }
+}
+
+function setApprovalButtonsDisabled(approvalId, disabled) {
+  const card = document.querySelector(`[data-approval-id="${approvalId}"]`);
+  if (!card) return;
+  card.querySelectorAll('button').forEach(button => {
+    button.disabled = disabled;
+  });
+}
+
+function addHistoryItem(item) {
+  const command = item.command || '';
+  historyItems.unshift({
+    decision: item.decision,
+    status: item.status,
+    command: command.length > 80 ? command.slice(0, 77) + '...' : command,
+  });
+  historyItems.splice(10);
+  renderHistory();
+}
+
+function renderHistory() {
+  const list = document.getElementById('overlay-history-list');
+  if (!list) return;
+
+  list.innerHTML = '';
+  if (!historyItems.length) {
+    const empty = document.createElement('div');
+    empty.className = 'approval-history-empty';
+    empty.textContent = '暂无记录';
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const item of historyItems) {
+    const row = document.createElement('div');
+    const status = item.status === 'timeout' ? 'timeout' : (item.decision === 'allow' ? 'approved' : 'rejected');
+    row.className = `approval-history-item ${status}`;
+    row.textContent = `${getHistoryIcon(status)} ${item.command || '(空命令)'}`;
+    list.appendChild(row);
+  }
+}
+
+function getHistoryIcon(status) {
+  if (status === 'approved') return '✓';
+  if (status === 'timeout') return '⏱';
+  return '✗';
+}
+
+function playTone(frequency, volume) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.frequency.value = frequency;
+    osc.type = 'sine';
+    gain.gain.value = volume;
+    osc.start();
+    gain.gain.setValueAtTime(volume, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+    osc.stop(ctx.currentTime + 0.28);
+  } catch {}
+}
+
+window.openApprovalPopup = window.openApprovalOverlay;
+
+
+function notifyApprovalIfNeeded(data) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (overlayVisible) return;
+
+  const command = data.command || '';
+  const cmdPreview = command.length > 60 ? command.slice(0, 57) + '...' : command;
+  try {
+    const notif = new Notification('Shell 审批请求', {
+      body: cmdPreview,
+      icon: '/favicon.ico',
+      tag: `devspace-approval-${data.approvalId || 'main'}`,
+      requireInteraction: true,
+    });
+    notif.onclick = () => {
+      openApprovalOverlay({ silent: true });
+      window.focus();
+      notif.close();
+    };
+  } catch {}
+}
+
+function playAlertSound() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.frequency.value = 880;
+    osc.type = 'sine';
+    gain.gain.value = 0.12;
+    osc.start();
+    gain.gain.setValueAtTime(0.12, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.15);
+    osc.stop(ctx.currentTime + 0.3);
+  } catch {}
+}
+
+window.setShellMode = async function (mode) {
+  const meta = SHELL_MODE_META[mode];
+  if (!meta) return;
+
+  if (mode === SHELL_APPROVAL_MODES.AGENT_APPROVED) {
+    const confirmed = confirm(
+      '切换为“代我核准”？\n\n' +
+      'DevSpace 会自动放行授权项目内的低风险写入，例如创建目录或新文件。\n\n' +
+      '移动、删除、脚本执行、复合命令、未知命令仍会逐次请求确认。'
+    );
+    if (!confirmed) return;
+  }
+
+  if (mode === SHELL_APPROVAL_MODES.FULL_ACCESS) {
+    const confirmed = confirm(
+      '切换为“完整存取权”？\n\n' +
+      '授权项目目录内的命令将默认放行，不再为移动、删除、脚本等操作逐次弹窗。\n\n' +
+      '敏感路径、越界路径和无效认证仍会被阻止。'
+    );
+    if (!confirmed) return;
+  }
+
+  const result = await setShellPolicyMode(mode);
+  if (result.ok) {
+    updateShellPolicyUI(result);
+    showToast(`Shell 审批模式已切换为${meta.label}`);
+  } else {
+    showToast(result.error || '切换 Shell 审批模式失败');
+  }
+};
+
+window.toggleShellWrite = async function () {
+  const policy = await fetchShellPolicy();
+  const nextMode = policy.writeSessionEnabled
+    ? SHELL_APPROVAL_MODES.REQUIRE_APPROVAL
+    : SHELL_APPROVAL_MODES.AGENT_APPROVED;
+  await window.setShellMode(nextMode);
+};
 
 // ==========================================
 // 交互处理

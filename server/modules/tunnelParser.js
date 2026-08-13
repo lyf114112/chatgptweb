@@ -2,10 +2,11 @@
 const TUNNEL_URL_REGEX = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
 const CAPTURE_TIMEOUT_MS = 30000;
 const processManager = require('./processManager');
+const logger = require('./logger').getLogger('tunnelParser');
 
 let currentUrl = null;
-let urlChangeCallback = null;
-let timeoutCallback = null;
+const urlChangeCallbacks = new Set();
+const timeoutCallbacks = new Set();
 let watching = false;
 let captureTimer = null;
 
@@ -21,9 +22,11 @@ function startWatching() {
   processManager.onOutput('cloudflared', onData);
 
   captureTimer = setTimeout(() => {
-    if (!currentUrl && timeoutCallback) {
-      console.warn('[tunnelParser] Timeout: no tunnel URL captured within 30s');
-      timeoutCallback();
+    if (!currentUrl) {
+      logger.warn('Timeout: no tunnel URL captured within 30s');
+      for (const callback of timeoutCallbacks) {
+        try { callback(); } catch {}
+      }
     }
   }, CAPTURE_TIMEOUT_MS);
 }
@@ -39,9 +42,9 @@ function onData(chunk) {
       const oldUrl = currentUrl;
       currentUrl = newUrl;
       clearTimeout(captureTimer);
-      console.log(`[tunnelParser] Tunnel URL captured: ${currentUrl}`);
-      if (urlChangeCallback) {
-        urlChangeCallback(currentUrl, oldUrl);
+      logger.info(`Tunnel URL captured: ${currentUrl}`);
+      for (const callback of urlChangeCallbacks) {
+        try { callback(currentUrl, oldUrl); } catch {}
       }
     }
   }
@@ -74,8 +77,10 @@ function setManualUrl(url) {
   }
   const oldUrl = currentUrl;
   currentUrl = url;
-  if (urlChangeCallback && url !== oldUrl) {
-    urlChangeCallback(currentUrl, oldUrl);
+  if (url !== oldUrl) {
+    for (const callback of urlChangeCallbacks) {
+      try { callback(currentUrl, oldUrl); } catch {}
+    }
   }
 }
 
@@ -83,14 +88,24 @@ function setManualUrl(url) {
  * URL 变化回调注册
  */
 function onUrlChange(callback) {
-  urlChangeCallback = callback;
+  urlChangeCallbacks.add(callback);
+  return () => urlChangeCallbacks.delete(callback);
+}
+
+function onceUrlChange(callback) {
+  const off = onUrlChange((newUrl, oldUrl) => {
+    off();
+    callback(newUrl, oldUrl);
+  });
+  return off;
 }
 
 /**
  * 超时回调注册
  */
 function onTimeout(callback) {
-  timeoutCallback = callback;
+  timeoutCallbacks.add(callback);
+  return () => timeoutCallbacks.delete(callback);
 }
 
 /**
@@ -107,6 +122,7 @@ module.exports = {
   getCurrentUrl,
   setManualUrl,
   onUrlChange,
+  onceUrlChange,
   onTimeout,
   reset,
 };

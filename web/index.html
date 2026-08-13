@@ -86,6 +86,35 @@
       </div>
     </section>
 
+    <!-- Shell 审批模式 -->
+    <section class="card" id="shell-policy-card">
+      <div class="card-header">
+        <span>⚡ Shell 审批模式</span>
+        <span class="policy-badge policy-badge-review" id="shell-policy-badge">要求核准</span>
+      </div>
+      <div class="card-body">
+        <p class="shell-policy-desc" id="shell-policy-status">只读命令自动放行；目录创建、移动、删除、脚本等非只读命令会弹出核准请求</p>
+        <div class="shell-mode-control" role="group" aria-label="Shell 审批模式">
+          <button class="shell-mode-option active" type="button" data-shell-mode="require-approval" onclick="setShellMode('require-approval')" aria-pressed="true">
+            <span>要求核准</span>
+            <small>非只读都确认</small>
+          </button>
+          <button class="shell-mode-option" type="button" data-shell-mode="agent-approved" onclick="setShellMode('agent-approved')" aria-pressed="false">
+            <span>代我核准</span>
+            <small>低风险自动放</small>
+          </button>
+          <button class="shell-mode-option" type="button" data-shell-mode="full-access" onclick="setShellMode('full-access')" aria-pressed="false">
+            <span>完整存取权</span>
+            <small>硬阻断仍生效</small>
+          </button>
+        </div>
+        <p class="hint" style="margin-top:8px;font-size:0.75rem;">审批模式仅对本会话有效，不影响 MCP URL 和连接凭据</p>
+        <div class="approval-popup-row">
+          <span class="hint">💡 提示：安装浏览器扩展后，审批窗口会自动在任意页面右下角弹出</span>
+        </div>
+      </div>
+    </section>
+
     <!-- 环境自检 -->
     <section class="card" id="env-check-section">
       <div class="card-header card-header-clickable" onclick="toggleEnvCheck()">🔍 环境自检 ▾</div>
@@ -101,6 +130,35 @@
       </div>
     </section>
   </div>
+
+  <!-- 审批浮层 -->
+  <aside class="approval-overlay" id="approval-overlay" style="display:none;">
+    <div class="approval-overlay-content">
+      <header class="approval-overlay-header">
+        <h2>⚡ Shell 审批</h2>
+        <div class="approval-overlay-connection" id="overlay-connection">
+          <span class="approval-overlay-connection-dot"></span>
+          <span id="overlay-connection-text">已连接</span>
+        </div>
+        <button class="btn-close-overlay" id="btn-close-overlay" onclick="closeApprovalOverlay()" title="关闭审批面板">✕</button>
+      </header>
+
+      <section class="approval-overlay-region" aria-live="polite">
+        <div class="approval-overlay-list" id="overlay-approval-list"></div>
+        <div class="approval-overlay-empty" id="overlay-approval-empty">
+          <div class="approval-empty-icon">🛡</div>
+          <div>暂无待审批命令</div>
+        </div>
+      </section>
+
+      <section class="approval-overlay-history">
+        <h3>最近记录</h3>
+        <div class="approval-overlay-history-list" id="overlay-history-list">
+          <div class="approval-history-empty">暂无记录</div>
+        </div>
+      </section>
+    </div>
+  </aside>
 
   <script type="module" src="/js/app.js"></script>
 </body>

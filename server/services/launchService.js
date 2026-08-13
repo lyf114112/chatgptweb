@@ -7,7 +7,24 @@ const healthChecker = require('../modules/healthChecker');
 const statusService = require('./statusService');
 const envCheckService = require('./envCheckService');
 const projectInspector = require('../modules/projectInspector');
+const shellApprovalService = require('./shellApprovalService');
+const logger = require('../modules/logger').getLogger('devspace');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const CONTROL_PORT = process.env.CONTROL_PORT || 3456;
+
+/**
+ * 获取本地固定 DevSpace CLI 路径
+ */
+function getDevSpaceCliPath() {
+  const localPath = path.join(__dirname, '..', '..', 'node_modules', '@waishnav', 'devspace', 'dist', 'cli.js');
+  if (fs.existsSync(localPath)) {
+    return { command: 'node', args: [localPath, 'serve'], local: true };
+  }
+  throw new Error('未找到本地固定版 @waishnav/devspace，请先运行 npm install；为保证 Shell 写入拦截，不允许回退到 npx');
+}
 
 let launching = false;
 let progressCallbacks = [];
@@ -79,6 +96,15 @@ function buildCredentialStability(before, after) {
   };
 }
 
+function formatRecentOutput(lines) {
+  const output = lines
+    .slice(-20)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .join('\n');
+  return output ? `\n最近输出：\n${output}` : '';
+}
+
 async function waitForPortClosed(port, timeoutMs = 10000, intervalMs = 300) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -102,23 +128,65 @@ async function prepareDevSpacePort() {
 }
 
 async function startDevSpaceProcess() {
+  const cli = getDevSpaceCliPath();
+  // 从审批服务获取已有的 session token（模块启动时自动生成）
+  const approvalState = shellApprovalService.getState();
+  const devspaceEnv = {
+    DEVSPACE_CONSOLE_POLICY_URL: `http://127.0.0.1:${CONTROL_PORT}/api/shell-policy/preflight`,
+    DEVSPACE_CONSOLE_POLICY_TOKEN: approvalState.sessionToken,
+  };
+
   const devspace = processManager.spawnProcess(
     'devspace',
-    'npx',
-    ['-y', '@waishnav/devspace', 'serve']
+    cli.command,
+    cli.args,
+    { env: { ...process.env, ...devspaceEnv }, shell: false }
   );
+  const recentOutput = [];
+  let hasOutput = false;
   processManager.guard('devspace', 1);
   processManager.onOutput('devspace', (data) => {
     const text = data.trim();
-    if (text) console.log(`[devspace] ${text}`);
+    if (text) recentOutput.push(text);
+    while (recentOutput.length > 50) recentOutput.shift();
+    if (text) { logger.info(text); hasOutput = true; }
     if (data.includes('listening') || data.includes('ready') || data.includes('started')) {
       emitProgress(6, '启动 DevSpace', true);
     }
   });
 
-  const devspaceReady = await healthChecker.waitForPort(7676, { timeoutMs: 30000, intervalMs: 500 });
-  if (!devspaceReady) {
-    throw new Error('DevSpace 服务未能成功启动（30 秒内端口 7676 未监听）');
+  // 20 秒无任何输出时记录诊断警告（首次加载 native 模块可能被 AV 扫描）
+  const diagTimer = setTimeout(() => {
+    if (!hasOutput) {
+      const alive = processManager.isProcessAlive(devspace.pid);
+      logger.warn(`DevSpace 已运行 20 秒但无任何输出，进程${alive ? '存活' : '已退出'}（pid=${devspace.pid}）。` +
+        '可能原因：Windows Defender 正在扫描 better-sqlite3.node 原生模块，稍候即可恢复。');
+    }
+  }, 20000);
+
+  const devspaceReady = await Promise.race([
+    healthChecker.waitForPort(7676, { timeoutMs: 60000, intervalMs: 500 }).then(ready => ({ type: 'port', ready })),
+    new Promise(resolve => {
+      devspace.once('exit', (code, signal) => resolve({ type: 'exit', code, signal }));
+      devspace.once('error', (error) => resolve({ type: 'error', error }));
+    }),
+  ]);
+  clearTimeout(diagTimer);
+
+  if (devspaceReady.type === 'exit') {
+    throw new Error(
+      `DevSpace 进程提前退出（code=${devspaceReady.code}, signal=${devspaceReady.signal || 'none'}）${formatRecentOutput(recentOutput)}`
+    );
+  }
+  if (devspaceReady.type === 'error') {
+    throw new Error(`DevSpace 进程启动失败：${devspaceReady.error.message}${formatRecentOutput(recentOutput)}`);
+  }
+  if (!devspaceReady.ready) {
+    const alive = processManager.isProcessAlive(devspace.pid);
+    throw new Error(
+      `DevSpace 服务未能成功启动（60 秒内端口 7676 未监听，进程${alive ? '仍在运行' : '已退出'}）` +
+      `${formatRecentOutput(recentOutput)}`
+    );
   }
   processManager.bindPortProcess('devspace', 7676);
   return devspace;
@@ -160,20 +228,32 @@ async function startup() {
     // Step 4: 抓取隧道 URL
     emitProgress(4, '抓取公网地址', false);
     const tunnelUrl = await new Promise((resolve, reject) => {
-      tunnelParser.onUrlChange((url) => {
+      let offUrl = null;
+      let offTimeout = null;
+      const cleanup = () => {
+        if (offUrl) offUrl();
+        if (offTimeout) offTimeout();
+      };
+      offUrl = tunnelParser.onceUrlChange((url) => {
+        cleanup();
         resolve(url);
       });
-      tunnelParser.onTimeout(() => {
+      offTimeout = tunnelParser.onTimeout(() => {
+        cleanup();
         reject(new Error('30 秒内未能抓取到隧道地址，cloudflared 可能启动失败'));
       });
       tunnelParser.startWatching(cloudflared);
     });
     emitProgress(4, '抓取公网地址', true);
 
-    // Step 5: 备份并写入配置
+    // Step 5: 确认配置已同步
+    // publicBaseUrl 由 router 的 tunnelParser.onUrlChange 响应式写入（捕获 URL 时同步触发），
+    // 这里只读回校验；仅在响应式写入未生效时补写一次，避免重复备份。
     emitProgress(5, '同步配置', false);
-    configManager.backup();
-    configManager.updatePublicBaseUrl(tunnelUrl);
+    const syncedConfig = configManager.read();
+    if (syncedConfig.publicBaseUrl !== tunnelUrl) {
+      configManager.updatePublicBaseUrl(tunnelUrl);
+    }
     emitProgress(5, '同步配置', true);
 
     // Step 6: 启动 devspace serve

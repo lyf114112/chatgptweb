@@ -86,6 +86,43 @@ export async function quitServer() {
   return res.json();
 }
 
+export async function fetchShellPolicy() {
+  const res = await fetch(`${BASE_URL}/api/shell-policy`);
+  return res.json();
+}
+
+export async function setShellSession(enabled) {
+  const res = await fetch(`${BASE_URL}/api/shell-policy/session`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  });
+  return res.json();
+}
+
+export async function setShellPolicyMode(mode) {
+  const res = await fetch(`${BASE_URL}/api/shell-policy/mode`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode }),
+  });
+  return res.json();
+}
+
+export async function fetchPendingApprovals() {
+  const res = await fetch(`${BASE_URL}/api/shell-policy/approvals/pending`);
+  return res.json();
+}
+
+export async function approveShellCommand(approvalId, action, reason) {
+  const res = await fetch(`${BASE_URL}/api/shell-policy/approvals/${approvalId}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, reason }),
+  });
+  return res.json();
+}
+
 export function connectSSE(onEvent) {
   const source = new EventSource(`${BASE_URL}/api/events`);
 
@@ -103,6 +140,12 @@ export function connectSSE(onEvent) {
   });
   source.addEventListener('resource', (e) => {
     onEvent('resource', JSON.parse(e.data));
+  });
+  source.addEventListener('shell-approval', (e) => {
+    onEvent('shell-approval', JSON.parse(e.data));
+  });
+  source.addEventListener('shell-policy-state', (e) => {
+    onEvent('shell-policy-state', JSON.parse(e.data));
   });
 
   source.onerror = () => {

@@ -2,6 +2,7 @@
 const { spawn, execFile, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
+const logger = require('./logger').getLogger('processManager');
 
 const processes = new Map();
 const PID_DIR = path.join(process.env.USERPROFILE || process.env.HOME, '.devspace', '.pids');
@@ -71,8 +72,12 @@ function getManagedPid(entry) {
 function isDevSpaceServeCommand(commandLine) {
   if (!commandLine) return false;
   return (
+    // npx -y @waishnav/devspace serve
     /@waishnav[\\/]devspace/i.test(commandLine) && /\bserve\b/i.test(commandLine)
-  ) || /(^|[\s"\\/])devspace(?:\.cmd|\.exe)?["\s]+serve\b/i.test(commandLine);
+  ) ||
+    // node ... node_modules/@waishnav/devspace/dist/cli.js serve
+    (/node(?:\.exe)?["\s]+.*node_modules[\\/]@waishnav[\\/]devspace[\\/]dist[\\/]cli\.js/i.test(commandLine) && /\bserve\b/i.test(commandLine)) ||
+    /(^|[\s"\\/])devspace(?:\.cmd|\.exe)?["\s]+serve\b/i.test(commandLine);
 }
 
 function selectDevSpaceServePids(processInfos) {
@@ -312,13 +317,13 @@ function guard(name, maxRetries = 1) {
 
     if (entry.retryCount < maxRetries) {
       entry.retryCount++;
-      console.warn(`[processManager] "${name}" exited unexpectedly (code=${code}, signal=${signal}), retrying (${entry.retryCount}/${maxRetries})...`);
+      logger.warn(`"${name}" exited unexpectedly (code=${code}, signal=${signal}), retrying (${entry.retryCount}/${maxRetries})...`);
       restartEntry(name, entry);
       if (entry._onGuardTrigger) {
         entry._onGuardTrigger(name, code, signal, entry.retryCount);
       }
     } else if (entry.retryCount >= maxRetries) {
-      console.error(`[processManager] "${name}" exceeded max retries (${maxRetries})`);
+      logger.error(`"${name}" exceeded max retries (${maxRetries})`);
       if (entry._onGuardExhausted) {
         entry._onGuardExhausted(name);
       }
@@ -347,7 +352,7 @@ async function cleanupDevSpaceProcesses() {
   let cleaned = false;
 
   for (const pid of pids) {
-    console.warn(`[processManager] Found stale DevSpace serve process (pid: ${pid}), cleaning up...`);
+    logger.warn(`Found stale DevSpace serve process (pid: ${pid}), cleaning up...`);
     killProcessTree(pid);
     await new Promise(r => setTimeout(r, 1000));
     if (isProcessAlive(pid)) {
@@ -369,7 +374,7 @@ async function cleanupDevSpacePort(port = 7676, host = '127.0.0.1') {
     const commandLine = getProcessCommandLine(pid);
     if (!isDevSpaceServeCommand(commandLine)) continue;
 
-    console.warn(`[processManager] Found stale DevSpace listener on port ${port} (pid: ${pid}), cleaning up...`);
+    logger.warn(`Found stale DevSpace listener on port ${port} (pid: ${pid}), cleaning up...`);
     killProcessTree(pid);
     await new Promise(r => setTimeout(r, 1000));
     if (isProcessAlive(pid)) {
@@ -388,7 +393,7 @@ async function cleanupStaleProcesses() {
   for (const name of ['devspace', 'cloudflared']) {
     const pid = readPid(name);
     if (pid !== null && isProcessAlive(pid)) {
-      console.warn(`[processManager] Found stale "${name}" process (pid: ${pid}), cleaning up...`);
+      logger.warn(`Found stale "${name}" process (pid: ${pid}), cleaning up...`);
       try { killProcessTree(pid); } catch {}
       await new Promise(r => setTimeout(r, 1000));
       if (isProcessAlive(pid)) {

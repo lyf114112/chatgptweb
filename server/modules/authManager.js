@@ -1,6 +1,7 @@
 // server/modules/authManager.js
 const fs = require('fs');
 const path = require('path');
+const logger = require('./logger').getLogger('authManager');
 
 const DEVSPACE_DIR = path.join(process.env.USERPROFILE || process.env.HOME, '.devspace');
 const AUTH_PATH = path.join(DEVSPACE_DIR, 'auth.json');
@@ -75,7 +76,7 @@ function getCredential() {
       authPath: AUTH_PATH,
     };
   } catch (err) {
-    console.error('[authManager] Failed to read auth.json:', err.message);
+    logger.error('Failed to read auth.json:', err.message);
     return {
       value: null,
       masked: '',

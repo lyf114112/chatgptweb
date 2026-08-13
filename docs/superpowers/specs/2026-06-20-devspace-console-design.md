@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 产品名称 | DevSpace 控制台 |
-| 文档版本 | v1.0 |
+| 文档版本 | v1.1 |
 | 架构方案 | 单体分层架构 |
 | 前端技术 | 原生 HTML + Vanilla JS（ES Modules） |
 | 后端技术 | Express |
@@ -11,7 +11,9 @@
 | 前后端通信 | REST + SSE |
 | 目标平台 | Windows |
 | 控制端口 | 3456（避免与 devspace 7676 冲突） |
-| MVP 范围 | P0（F1–F7） |
+| MVP 范围 | P0（F1–F7）+ Shell 审批策略 + 审批弹窗 |
+
+> **v1.1 更新**：新增 Shell 审批策略（shellPolicy / shellApprovalService）和审批弹窗（approval-popup）模块。详细设计见 [Shell 审批弹窗 SDD](./2026-06-22-shell-approval-popup-design.md)。
 
 ---
 
@@ -50,7 +52,9 @@
 │   ├── authManager     auth.json 读取/脱敏展示             │
 │   ├── projectInspector 目录特征扫描与体检                  │
 │   ├── healthChecker   进程/端口/MCP 连通性检查            │
-│   └── resourceMonitor CPU/内存占用采集                    │
+│   ├── resourceMonitor CPU/内存占用采集                    │
+│   ├── shellPolicy     ★ Shell 命令分类/风险评估/决策       │
+│   └── shellApprovalService ★ Shell 审批队列/超时/备份/审计 │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -107,7 +111,8 @@ chatgptweb/
 │   ├── services/
 │   │   ├── launchService.js   # 一键启停编排
 │   │   ├── statusService.js   # 状态总览管理
-│   │   └── envCheckService.js # 环境自检
+│   │   ├── envCheckService.js # 环境自检
+│   │   └── shellApprovalService.js # ★ Shell 审批服务
 │   └── modules/
 │       ├── processManager.js  # 子进程启停/守护/输出捕获
 │       ├── tunnelParser.js    # cloudflared 输出→URL 提取
@@ -115,32 +120,33 @@ chatgptweb/
 │       ├── authManager.js     # auth.json 读取/脱敏
 │       ├── projectInspector.js# 目录特征扫描与体检
 │       ├── healthChecker.js   # 进程/端口/MCP 连通性
-│       └── resourceMonitor.js # CPU/内存占用采集
+│       ├── resourceMonitor.js # CPU/内存占用采集
+│       └── shellPolicy.js     # ★ Shell 命令分类引擎
 ├── web/                       # 前端静态文件
 │   ├── index.html             # 主页面
+│   ├── approval-popup.html    # ★ 审批弹窗页面
 │   ├── css/
 │   │   └── style.css          # 全局样式
 │   └── js/
-│       ├── app.js             # 应用入口 & 状态管理
+│       ├── app.js             # 应用入口 & 状态管理 & 弹窗管理
 │       ├── api.js             # REST/SSE 通信封装
-│       ├── components/
-│       │   ├── statusBar.js   # 顶部状态灯
-│       │   ├── launchPanel.js # 启动/停止按钮
-│       │   ├── authorizedRoots.js # 授权项目列表与体检
-│       │   ├── credential.js  # MCP 地址 & 密码复制
-│       │   ├── credentialCopy.js # 复制后 60s 清剪贴板
-│       │   ├── envCheck.js    # 环境自检结果展示
-│       │   ├── progressSteps.js # 启动分步进度
-│       │   └── resourceInfo.js # 资源占用显示
-│       └── utils/
-│           ├── clipboard.js   # 剪贴板工具
-│           └── dom.js         # DOM 操作工具
+│       └── approval-popup.js  # ★ 审批弹窗逻辑
+├── patches/
+│   └── @waishnav+devspace+1.0.2.patch  # ★ DevSpace preflight 补丁
+├── test/                       # 单元测试
+│   ├── shellPolicy.test.js    # ★ Shell 分类测试（39项）
+│   ├── shellApprovalService.test.js # ★ 审批服务测试（8项）
+│   ├── devspacePatch.test.js  # ★ DevSpace 补丁测试（4项）
+│   ├── configManager.test.js  # 配置管理测试
+│   ├── processManager.test.js # 进程管理测试
+│   └── launchService.test.js  # 启动服务测试
 ├── package.json
 ├── start.bat                  # Windows 一键启动脚本
 └── docs/
     └── superpowers/
         └── specs/
-            └── 2026-06-20-devspace-console-design.md
+            ├── 2026-06-20-devspace-console-design.md     # 本文档
+            └── 2026-06-22-shell-approval-popup-design.md # ★ Shell 审批弹窗 SDD
 ```
 
 ---
@@ -165,6 +171,11 @@ chatgptweb/
 | GET | `/api/credential/password` | 获取 Owner 密码 |
 | GET | `/api/health` | 健康检查 |
 | GET | `/api/resource` | 资源占用 |
+| GET | `/api/shell-policy` | 获取当前 shell 审批模式与待审批数 |
+| POST | `/api/shell-policy/mode` | 设置审批模式（body: `{mode}`） |
+| POST | `/api/shell-policy/session` | 开启/关闭写入授权（body: `{enabled}`） |
+| POST | `/api/shell-policy/preflight` | DevSpace preflight：询问命令是否可执行 |
+| POST | `/api/shell-policy/approvals/:id` | 允许或拒绝待审批命令（body: `{action, reason}`） |
 
 ### 3.2 SSE 端点
 
@@ -179,6 +190,8 @@ event: progress      # 启动分步进度（step: 1-6, label, done）
 event: tunnel-url    # 隧道地址变化
 event: health        # 健康检查结果
 event: resource      # 资源占用更新
+event: shell-approval # ★ Shell 审批事件（new/resolved + approvalId/command/risk...）
+event: shell-policy-state # ★ Shell 审批模式状态变化
 event: error         # 异常通知（message + suggestion）
 ```
 
@@ -396,6 +409,82 @@ ResourceInfo:
 
 ---
 
+## 4.8 shellPolicy.js — Shell 命令分类引擎 ★
+
+**职责**：对 shell 命令进行 8 步风险分类，生成审批决策建议。
+
+```
+接口：
+  classifyShellCommand(command, cwd, allowedRoots) → Classification
+    8 步分类流水线：shell写入 → 元语法 → 只读 → find → 路径提取 → 路径越界 → 写命令 → 未知
+
+  buildShellDecision(classification, policyState) → Decision
+    根据分类 + 审批模式生成 allow/deny/approval 决策
+
+  extractPaths(command, cwd) → Array<{path, exists, isDirectory}>
+    最佳努力提取命令中的文件路径参数
+
+  isPathInsideAllowedRoots(targetPath, allowedRoots) → boolean
+    检查路径是否在任一授权根目录内（防路径前缀碰撞）
+
+  isSensitivePath(targetPath) → boolean
+    检查路径是否匹配敏感目录模式
+
+审批模式：
+  require-approval — 只读自动放行，其他逐次确认
+  agent-approved   — 低风险写入自动放行，高风险逐次确认
+  full-access      — 授权根内默认放行，敏感/越界仍阻断
+
+详细设计见 [Shell 审批弹窗 SDD §5.1](./2026-06-22-shell-approval-popup-design.md)
+```
+
+---
+
+## 4.9 shellApprovalService.js — Shell 审批服务 ★
+
+**职责**：管理审批队列、超时计时器、备份机制、审计日志。
+
+```
+接口：
+  createPreflight(command, classification, options) → {approvalId, status}
+    创建待审批请求，启动超时计时器，发射 new-approval 事件
+
+  waitForApproval(approvalId) → Promise<Decision>
+    挂起直到审批/拒绝/超时
+
+  approveApproval(approvalId, actor) → Promise<Result>
+    批准请求（rm/mv 先备份，失败则改为拒绝）
+
+  rejectApproval(approvalId, reason, actor) → Promise<Result>
+    拒绝请求
+
+  setApprovalMode(mode) → State
+    切换审批模式；进入 require-approval 时自动拒绝所有待审批
+
+  getState() / getPublicState() → State
+    获取状态（后者不暴露 session token）
+
+  validateToken(token) → boolean
+    校验 DevSpace preflight 的 session token
+
+  logPreflightDecision(type, data) → void
+    统一审计日志入口
+
+审计日志：
+  路径: ~/.devspace-console/shell-audit.jsonl
+  格式: 每行一条 JSON（type/command/cwd/risk/decision/timestamp）
+  安全: 不记录命令输出和凭据，命令截断到 500 字符
+
+备份机制：
+  路径: ~/.devspace-console/shell-backups/<approvalId>/
+  触发: rm/mv 审批通过后、resolve preflight 前
+  失败策略: 备份失败 → 改为拒绝（安全优先）
+
+详细设计见 [Shell 审批弹窗 SDD §5.2](./2026-06-22-shell-approval-popup-design.md)
+```
+
+---
+
 ## 5. 服务层设计
 
 ### 5.1 launchService.js — 一键启停编排
@@ -492,6 +581,8 @@ ResourceInfo:
 - **launchPanel** — 一键启动 / 停止 按钮 + 分步进度
 - **authorizedRoots** — 授权项目列表展示 + 添加/移除 + 体检结果
 - **credential** — MCP 地址复制 + 密码显示/复制
+- **shellPolicy** — ★ Shell 审批模式选择 + 待审批命令列表 + 审批操作
+- **approvalPopup** — ★ 审批弹窗（独立窗口，浮在 ChatGPT 上方）
 - **envCheck** — 环境自检结果 + 安装指引
 - **resourceInfo** — CPU / 内存占用
 
@@ -502,7 +593,10 @@ ResourceInfo:
 3. 点「一键启动」→ POST `/api/launch` → SSE 推送 progress
 4. 启动完成 → 自动显示 MCP 地址 + 密码
 5. 地址变化 → SSE 推送 → 状态变为「需更新 ChatGPT 地址」+ 横幅
-6. 点「停止」→ POST `/api/stop`
+6. ChatGPT 触发 Shell 写命令 → DevSpace preflight → 创建审批请求 → SSE 广播
+7. 审批弹窗接收事件 → 显示审批卡片 + 声音提示 + 浏览器通知
+8. 用户在弹窗点击允许/拒绝 → REST API → 审批结果返回 DevSpace
+9. 点「停止」→ POST `/api/stop`
 
 ### 6.3 样式原则
 
@@ -523,6 +617,12 @@ ResourceInfo:
 - 只授权用户明确选择的目录
 - 子进程 PID 追踪，只停止本工具启动的进程
 - CORS 不开放，只允许本地同源访问
+- ★ Shell 审批 fail-closed：preflight 网络错误/异常响应一律拒绝执行
+- ★ Session token 认证：DevSpace preflight 请求必须携带有效 token
+- ★ 路径边界检查：防止命令操作授权根目录外的文件
+- ★ 敏感目录阻断：C:\Windows、.devspace\auth.json 等路径硬阻止
+- ★ 破坏性命令备份：rm/mv 审批通过后先备份再执行，备份失败则拒绝
+- ★ 命令分类保守：未知命令一律需审批，不做善意假设
 
 ---
 
@@ -560,6 +660,8 @@ ResourceInfo:
 - `express` — HTTP 服务
 - `pidusage` — 跨平台进程资源监控
 - `open` — 自动打开浏览器
+- `patch-package` — ★ DevSpace preflight 补丁注入
+- `@waishnav/devspace` — ★ DevSpace MCP Server（被补丁修改）
 
 ### 开发依赖
 - `nodemon` — 开发热重载

@@ -1,6 +1,8 @@
 // server/modules/healthChecker.js
 const net = require('net');
 const http = require('http');
+const https = require('https');
+const devspaceStateStore = require('./devspaceStateStore');
 
 const DEFAULT_INTERVAL_MS = 20000;
 let pollingTimer = null;
@@ -57,10 +59,12 @@ function checkMcpReachable(tunnelUrl) {
     const mcpUrl = tunnelUrl.replace(/\/+$/, '') + '/mcp';
     try {
       const urlObj = new URL(mcpUrl);
+      const transport = urlObj.protocol === 'https:' ? https : http;
+      const defaultPort = urlObj.protocol === 'https:' ? 443 : 80;
 
-      const req = http.request({
+      const req = transport.request({
         hostname: urlObj.hostname,
-        port: urlObj.port || 443,
+        port: urlObj.port || defaultPort,
         path: urlObj.pathname,
         method: 'HEAD',
         timeout: 5000,
@@ -91,6 +95,7 @@ async function check(processStatus, tunnelUrl) {
     devspace: { running: false, pid: null },
     port7676: false,
     mcpReachable: null,
+    oauthStore: devspaceStateStore.checkPersistenceSupport(),
     timestamp: Date.now(),
   };
 

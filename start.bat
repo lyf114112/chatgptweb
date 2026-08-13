@@ -36,6 +36,10 @@ if not exist "%~dp0node_modules" (
     echo.
 )
 
+:: 尝试添加 Defender 排除项（需管理员权限，无权限时静默跳过）
+set "_DS_SQLITE=%~dp0node_modules\better-sqlite3\build\Release\better_sqlite3.node"
+if exist "%_DS_SQLITE%" powershell -NoProfile -ExecutionPolicy Bypass -Command "try{Add-MpPreference -ExclusionPath '%_DS_SQLITE%' -ErrorAction Stop;Write-Host ' [信息] 已添加 Windows Defender 排除项（防止 DevSpace 启动延迟）'}catch{Write-Host ' [提示] 如遇 DevSpace 启动超时，建议以管理员身份运行此脚本'}" 2>nul
+
 echo  [启动] 控制台服务启动中...
 echo  [提示] 浏览器将自动打开，关闭此窗口将停止服务
 echo  [提示] 如需后台运行，请最小化此窗口

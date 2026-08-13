@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "DevSpace 审批助手",
+  "version": "1.0.0",
+  "description": "在浏览器右下角显示 DevSpace Shell 审批请求",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:3456/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["approval-injector.js"],
+      "run_at": "document_end",
+      "all_frames": false
+    }
+  ],
+  "icons": {
+    "16": "icon.png",
+    "48": "icon.png",
+    "128": "icon.png"
+  }
+}

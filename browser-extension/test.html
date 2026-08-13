@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DevSpace 审批扩展测试页面</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 40px;
+    }
+    .container {
+      max-width: 800px;
+      background: white;
+      border-radius: 16px;
+      padding: 40px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+    }
+    h1 {
+      font-size: 2rem;
+      color: #333;
+      margin-bottom: 20px;
+    }
+    .status {
+      padding: 16px;
+      border-radius: 8px;
+      margin-bottom: 20px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .status.success {
+      background: #d4edda;
+      color: #155724;
+      border: 1px solid #c3e6cb;
+    }
+    .status.error {
+      background: #f8d7da;
+      color: #721c24;
+      border: 1px solid #f5c6cb;
+    }
+    .status.info {
+      background: #d1ecf1;
+      color: #0c5460;
+      border: 1px solid #bee5eb;
+    }
+    .status-icon {
+      font-size: 1.5rem;
+    }
+    .section {
+      margin-bottom: 30px;
+    }
+    .section h2 {
+      font-size: 1.3rem;
+      color: #555;
+      margin-bottom: 12px;
+    }
+    .section p {
+      line-height: 1.6;
+      color: #666;
+      margin-bottom: 8px;
+    }
+    .button-group {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .btn {
+      padding: 12px 24px;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 1rem;
+      font-weight: 600;
+      transition: all 0.2s;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-primary {
+      background: #667eea;
+      color: white;
+    }
+    .btn-primary:hover {
+      background: #5568d3;
+      transform: translateY(-2px);
+      box-shadow: 0 4px 12px rgba(102, 126, 234, 0.4);
+    }
+    .btn-secondary {
+      background: #6c757d;
+      color: white;
+    }
+    .btn-secondary:hover {
+      background: #5a6268;
+      transform: translateY(-2px);
+    }
+    .btn-danger {
+      background: #dc3545;
+      color: white;
+    }
+    .btn-danger:hover {
+      background: #c82333;
+      transform: translateY(-2px);
+    }
+    .code {
+      background: #f8f9fa;
+      padding: 12px;
+      border-radius: 6px;
+      font-family: 'Consolas', monospace;
+      font-size: 0.9rem;
+      color: #e83e8c;
+      margin: 12px 0;
+      border: 1px solid #dee2e6;
+    }
+    ul {
+      margin-left: 20px;
+      line-height: 1.8;
+      color: #666;
+    }
+    .footer {
+      margin-top: 40px;
+      padding-top: 20px;
+      border-top: 1px solid #dee2e6;
+      text-align: center;
+      color: #999;
+      font-size: 0.9rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🚀 DevSpace 审批扩展测试</h1>
+
+    <div class="status info" id="extension-status">
+      <span class="status-icon">ℹ️</span>
+      <div>
+        <strong>正在检测扩展...</strong>
+        <div>请稍候</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>📋 测试说明</h2>
+      <p>本页面用于测试 DevSpace 审批扩展是否正常工作。</p>
+      <p>如果扩展已正确安装，当 DevSpace 有审批请求时，会在本页面右下角自动弹出审批窗口。</p>
+    </div>
+
+    <div class="section">
+      <h2>🎯 测试步骤</h2>
+      <ul>
+        <li>确认 DevSpace 服务已启动（<span class="code">http://127.0.0.1:3456</span>）</li>
+        <li>确认浏览器扩展已安装并启用</li>
+        <li>打开控制台 (F12) 查看是否有 <span class="code">[DevSpace] SSE 连接成功</span> 日志</li>
+        <li>在 DevSpace 工作台触发一个需要审批的命令</li>
+        <li>观察本页面右下角是否弹出审批窗口</li>
+      </ul>
+    </div>
+
+    <div class="section">
+      <h2>🔧 快速操作</h2>
+      <div class="button-group">
+        <button class="btn btn-primary" onclick="checkService()">
+          🔍 检测 DevSpace 服务
+        </button>
+        <button class="btn btn-secondary" onclick="openConsole()">
+          📊 打开控制台
+        </button>
+        <button class="btn btn-secondary" onclick="openWorkbench()">
+          🎛️ 打开工作台
+        </button>
+        <button class="btn btn-danger" onclick="sendTestApproval()">
+          🧪 发送测试审批（仅开发）
+        </button>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>❓ 常见问题</h2>
+      <ul>
+        <li><strong>扩展检测失败？</strong> 确认已在 chrome://extensions/ 启用扩展</li>
+        <li><strong>右下角没有弹窗？</strong> 检查控制台是否有 SSE 连接错误</li>
+        <li><strong>SSE 连接失败？</strong> 确认 DevSpace 服务正在运行</li>
+        <li><strong>按钮点击无反应？</strong> 刷新页面 (F5) 重试</li>
+      </ul>
+    </div>
+
+    <div class="footer">
+      DevSpace 审批助手 v1.0.0 | 2026-06-24
+    </div>
+  </div>
+
+  <script>
+    // 检测扩展是否注入
+    function checkExtension() {
+      setTimeout(() => {
+        const statusEl = document.getElementById('extension-status');
+        const injected = document.getElementById('devspace-approval-overlay');
+
+        if (injected) {
+          statusEl.className = 'status success';
+          statusEl.innerHTML = `
+            <span class="status-icon">✅</span>
+            <div>
+              <strong>扩展已安装并运行</strong>
+              <div>审批窗口已注入到页面</div>
+            </div>
+          `;
+        } else {
+          statusEl.className = 'status error';
+          statusEl.innerHTML = `
+            <span class="status-icon">❌</span>
+            <div>
+              <strong>扩展未检测到</strong>
+              <div>请确认已安装并启用 DevSpace 审批助手扩展</div>
+            </div>
+          `;
+        }
+      }, 1000);
+    }
+
+    // 检测服务
+    async function checkService() {
+      try {
+        const response = await fetch('http://127.0.0.1:3456/api/status');
+        if (response.ok) {
+          alert('✅ DevSpace 服务正在运行！');
+        } else {
+          alert('⚠️ DevSpace 服务响应异常');
+        }
+      } catch (e) {
+        alert('❌ 无法连接到 DevSpace 服务\n\n请确认服务已启动：\nhttp://127.0.0.1:3456');
+      }
+    }
+
+    // 打开控制台
+    function openConsole() {
+      alert('请按 F12 打开开发者控制台\n\n在 Console 标签中查看日志');
+    }
+
+    // 打开工作台
+    function openWorkbench() {
+      window.open('http://127.0.0.1:3456', '_blank');
+    }
+
+    // 发送测试审批（仅开发测试用）
+    async function sendTestApproval() {
+      alert('此功能仅用于开发测试\n\n正常情况下，审批请求由 DevSpace 服务端发送');
+    }
+
+    // 页面加载时检测
+    checkExtension();
+
+    // 监听扩展日志
+    const originalLog = console.log;
+    console.log = function(...args) {
+      if (args[0] && args[0].includes('[DevSpace]')) {
+        const statusEl = document.getElementById('extension-status');
+        if (args[0].includes('SSE 连接成功')) {
+          statusEl.className = 'status success';
+          statusEl.innerHTML = `
+            <span class="status-icon">✅</span>
+            <div>
+              <strong>扩展已连接到 DevSpace</strong>
+              <div>SSE 连接成功，等待审批请求...</div>
+            </div>
+          `;
+        }
+      }
+      originalLog.apply(console, args);
+    };
+  </script>
+</body>
+</html>
